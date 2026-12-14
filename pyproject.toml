@@ -22,3 +22,9 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
+
+[tool.pytest]
+testpaths = ["tests"]
+
+[tool.mypy]
+files = ["src", "tests"]
