@@ -20,6 +20,7 @@ build-backend = "uv_build"
 dev = [
     "mypy>=2.4.1",
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.7",
 ]
 
@@ -28,3 +29,11 @@ testpaths = ["tests"]
 
 [tool.mypy]
 files = ["src", "tests"]
+
+[tool.coverage.run]
+source = ["banking_pipelines"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 90
