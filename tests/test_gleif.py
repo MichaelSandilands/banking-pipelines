@@ -6,7 +6,12 @@ from typing import Any
 
 import pytest
 
-from banking_pipelines.gleif import flatten_lei_record, is_valid_lei
+from banking_pipelines.gleif import (
+    FlatRecord,
+    flatten_lei_record,
+    is_valid_lei,
+    schema_errors,
+)
 
 
 @pytest.fixture
@@ -17,6 +22,13 @@ def records(fixtures_dir: Path) -> list[dict[str, Any]]:
         text = (fixtures_dir / "gleif" / page).read_text(encoding="utf-8")
         found.extend(json.loads(text)["data"])
     return found
+
+
+@pytest.fixture
+def schema() -> dict[str, Any]:
+    path = Path(__file__).parents[1] / "schemas" / "lei_record.schema.json"
+    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return loaded
 
 
 def by_lei(records: list[dict[str, Any]], lei: str) -> dict[str, Any]:
@@ -66,3 +78,18 @@ def test_flatten_keeps_accented_letters(records: list[dict[str, Any]]) -> None:
 def test_flatten_turns_a_list_of_bics_into_text(records: list[dict[str, Any]]) -> None:
     flat = flatten_lei_record(by_lei(records, "07F5H7W3ET8ZLWNMFP29"))
     assert flat["bic"] == "SSGAIE21XXX"
+
+
+def test_every_real_record_meets_the_schema(
+    records: list[dict[str, Any]], schema: dict[str, Any]
+) -> None:
+    for record in records:
+        assert schema_errors(flatten_lei_record(record), schema) == []
+
+
+def test_schema_errors_lists_every_problem(schema: dict[str, Any]) -> None:
+    record: FlatRecord = {"lei": "abc", "country": "Ireland"}
+    errors = schema_errors(record, schema)
+    assert "'abc' does not match '^[A-Z0-9]{18}[0-9]{2}$'" in errors
+    assert "'legal_name' is a required property" in errors
+    assert len(errors) == 11

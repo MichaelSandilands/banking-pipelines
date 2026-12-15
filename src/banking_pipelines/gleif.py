@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from jsonschema import Draft202012Validator
+
 type FlatRecord = dict[str, str | None]
 
 
@@ -32,3 +34,9 @@ def flatten_lei_record(record: dict[str, Any]) -> FlatRecord:
         "country": address["country"],
         "bic": " ".join(bics) or None,
     }
+
+
+def schema_errors(record: FlatRecord, schema: dict[str, Any]) -> list[str]:
+    """Return every way record breaks the JSON Schema, sorted; an empty list if none."""
+    validator = Draft202012Validator(schema)
+    return sorted(error.message for error in validator.iter_errors(record))
