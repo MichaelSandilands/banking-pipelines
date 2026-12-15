@@ -66,3 +66,13 @@ def test_sort_records_orders_by_date_then_currency() -> None:
 def test_rates_by_currency_maps_each_currency_to_its_rate() -> None:
     rows = [GOOD, {"date": "2026-12-08", "currency": "JPY", "rate": "162.53"}]
     assert validate.rates_by_currency(rows) == {"USD": "1.0812", "JPY": "162.53"}
+
+
+def test_check_record_rejects_a_negative_rate(good_record: dict[str, str]) -> None:
+    good_record["rate"] = "-1.5"
+    with pytest.raises(validate.RecordError, match="rate must be above zero: -1.5"):
+        validate.check_record(good_record)
+
+
+def test_good_record_is_fresh_for_each_test(good_record: dict[str, str]) -> None:
+    assert good_record["rate"] == "1.0812"
