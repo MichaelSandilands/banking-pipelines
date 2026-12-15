@@ -7,7 +7,9 @@ authors = [
     { name = "MichaelSandilands", email = "michael.b.sandilands@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "jsonschema>=4.26.0",
+]
 
 [project.scripts]
 banking-pipelines = "banking_pipelines:main"
@@ -23,6 +25,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.7",
+    "types-jsonschema>=4.26.0.20261006",
 ]
 
 [tool.pytest]
