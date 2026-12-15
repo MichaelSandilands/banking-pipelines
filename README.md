@@ -33,3 +33,12 @@ CI runs the same four checks on every pull request.
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+## Data sources
+
+| Data | Source | Terms |
+| :--- | :--- | :--- |
+| Euro reference exchange rates | [ECB Data Portal](https://data.ecb.europa.eu/) | Source: ECB statistics. |
+| Legal Entity Identifier records | [GLEIF API](https://www.gleif.org/en/lei-data/gleif-api) | Public domain (CC0 1.0). |
+
+Real responses used by the tests are in `tests/fixtures/`, with their checksums.

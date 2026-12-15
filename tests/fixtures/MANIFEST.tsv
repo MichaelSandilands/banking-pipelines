@@ -1,0 +1,6 @@
+file	url	http_status	bytes	sha256	captured_at_utc
+ecb_exr_2026-11-02_2026-12-11.csv	https://data-api.ecb.europa.eu/service/data/EXR/D.USD+GBP+JPY+CHF.EUR.SP00.A?startPeriod=2026-11-02&endPeriod=2026-12-11&format=csvdata	200	25896	a4c6f28adad6e449407b3183959aac38fbb10791de91405f87ce57d6bbfdd9d2	2026-12-15T21:31:17Z
+ecb_exr_2026-11-02_2026-12-11.json	https://data-api.ecb.europa.eu/service/data/EXR/D.USD+GBP+JPY+CHF.EUR.SP00.A?startPeriod=2026-11-02&endPeriod=2026-12-11&format=jsondata	200	10814	c575ecfb614b476096f07489d5049a282e4ae6e4cd58d1b1488eeda137e6b1d6	2026-12-15T21:31:23Z
+ecb_eurofxref-daily.xml	https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml	200	1546	53d694129663f23e34cac2f949c5a5767cc85141eadd098bd7001fc7cfdbd52c	2026-12-15T21:31:24Z
+gleif_ie_general_page1.json	https://api.gleif.org/api/v1/lei-records?filter%5Bentity.legalAddress.country%5D=IE&filter%5Bentity.category%5D=GENERAL&sort=lei&page%5Bsize%5D=50&page%5Bnumber%5D=1	200	130611	b49ab6f1d4188ca1c26e8a64c06d03dca51448ed979003202977e91c9411f872	2026-12-15T21:31:25Z
+gleif_de_general_page1.json	https://api.gleif.org/api/v1/lei-records?filter%5Bentity.legalAddress.country%5D=DE&filter%5Bentity.category%5D=GENERAL&sort=lei&page%5Bsize%5D=50&page%5Bnumber%5D=1	200	134112	e618483fe15ccbe0db3726b7f43fe9f82bad04214427792648822f93fd8b6abe	2026-12-15T21:31:27Z
