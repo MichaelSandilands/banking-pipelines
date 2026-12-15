@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from banking_pipelines.landing import land_text
+from banking_pipelines.landing import append_to_manifest, land_text, read_manifest
 
 TEXT = "date,currency,rate\n2026-12-08,USD,1.0812\n"
 
@@ -33,3 +33,23 @@ def test_land_text_refuses_to_change_a_landed_file(tmp_path: Path) -> None:
     land_text(tmp_path, "ecb", "2026-12-08", TEXT)
     with pytest.raises(FileExistsError, match="already landed"):
         land_text(tmp_path, "ecb", "2026-12-08", TEXT + "2026-12-08,JPY,162.53\n")
+
+
+def test_append_to_manifest_records_each_file_once(tmp_path: Path) -> None:
+    manifest = tmp_path / "manifest.jsonl"
+    landed = land_text(tmp_path, "ecb", "2026-12-08", TEXT)
+    assert append_to_manifest(manifest, landed) is True
+    assert append_to_manifest(manifest, landed) is False
+    assert read_manifest(manifest) == [
+        {
+            "source": "ecb",
+            "business_date": "2026-12-08",
+            "file": "ecb_2026-12-08.csv",
+            "size_bytes": landed.size_bytes,
+            "sha256": landed.sha256,
+        }
+    ]
+
+
+def test_read_manifest_of_a_missing_file_is_empty(tmp_path: Path) -> None:
+    assert read_manifest(tmp_path / "manifest.jsonl") == []
