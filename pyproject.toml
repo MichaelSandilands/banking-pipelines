@@ -29,6 +29,7 @@ testpaths = ["tests"]
 
 [tool.mypy]
 files = ["src", "tests"]
+strict = true
 
 [tool.coverage.run]
 source = ["banking_pipelines"]
