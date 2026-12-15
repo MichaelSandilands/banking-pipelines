@@ -1,31 +1,31 @@
 """Tests for banking_pipelines.naming."""
 
+import pytest
+
 from banking_pipelines.naming import is_currency_code, raw_file_name
 
 
-def test_raw_file_name_joins_source_and_date() -> None:
-    assert raw_file_name("ecb", "2026-12-08") == "ecb_2026-12-08.csv"
+@pytest.mark.parametrize(
+    ("source", "business_date", "expected"),
+    [
+        ("ecb", "2026-12-08", "ecb_2026-12-08.csv"),
+        ("gleif", "2026-01-31", "gleif_2026-01-31.csv"),
+    ],
+)
+def test_raw_file_name(source: str, business_date: str, expected: str) -> None:
+    assert raw_file_name(source, business_date) == expected
 
 
-def test_raw_file_name_works_for_any_source() -> None:
-    assert raw_file_name("gleif", "2026-01-31") == "gleif_2026-01-31.csv"
-
-
-def test_is_currency_code_accepts_three_capital_letters() -> None:
-    assert is_currency_code("EUR") is True
-
-
-def test_is_currency_code_rejects_lower_case() -> None:
-    assert is_currency_code("usd") is False
-
-
-def test_is_currency_code_rejects_too_short() -> None:
-    assert is_currency_code("EU") is False
-
-
-def test_is_currency_code_rejects_too_long() -> None:
-    assert is_currency_code("EURO") is False
-
-
-def test_is_currency_code_rejects_digits() -> None:
-    assert is_currency_code("E1R") is False
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("EUR", True),
+        ("usd", False),
+        ("EU", False),
+        ("EURO", False),
+        ("E1R", False),
+        ("", False),
+    ],
+)
+def test_is_currency_code(code: str, expected: bool) -> None:
+    assert is_currency_code(code) is expected
