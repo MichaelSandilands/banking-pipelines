@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.14"
 dependencies = [
     "jsonschema>=4.26.0",
+    "lxml>=6.2.1",
 ]
 
 [project.scripts]
@@ -26,6 +27,7 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.17.7",
     "types-jsonschema>=4.26.0.20261006",
+    "types-lxml>=2026.2.16",
 ]
 
 [tool.pytest]

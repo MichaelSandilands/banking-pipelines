@@ -1,1 +1,2 @@
 tests/fixtures/** -text
+schemas/iso20022/*.xsd -text

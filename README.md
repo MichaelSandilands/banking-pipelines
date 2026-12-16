@@ -40,5 +40,6 @@ MIT. See [LICENSE](LICENSE).
 | :--- | :--- | :--- |
 | Euro reference exchange rates | [ECB Data Portal](https://data.ecb.europa.eu/) | Source: ECB statistics. |
 | Legal Entity Identifier records | [GLEIF API](https://www.gleif.org/en/lei-data/gleif-api) | Public domain (CC0 1.0). |
+| ISO 20022 message schemas (XSD) | [iso20022.org](https://www.iso20022.org/iso-20022-message-definitions) | Used and reproduced unchanged under the ISO 20022 IPR policy. |
 
 Real responses used by the tests are in `tests/fixtures/`, with their checksums.
