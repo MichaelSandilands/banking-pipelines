@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Invented for the banking-pipelines labs: no real bank, company or account. -->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+  <BkToCstmrStmt>
+    <GrpHdr>
+      <MsgId>LABB-STMT-20261211-0001</MsgId>
+      <CreDtTm>2026-12-11T18:30:00+00:00</CreDtTm>
+    </GrpHdr>
+    <Stmt>
+      <Id>LABB-20261211-12345678</Id>
+      <ElctrncSeqNb>239</ElctrncSeqNb>
+      <CreDtTm>2026-12-11T18:30:00+00:00</CreDtTm>
+      <Acct>
+        <Id>
+          <IBAN>IE04LABB99010012345678</IBAN>
+        </Id>
+        <Ccy>EUR</Ccy>
+        <Ownr>
+          <Nm>Liffey Widgets Ltd</Nm>
+        </Ownr>
+      </Acct>
+      <Bal>
+        <Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp>
+        <Amt Ccy="EUR">12500.00</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Dt><Dt>2026-12-11</Dt></Dt>
+      </Bal>
+      <Bal>
+        <Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp>
+        <Amt Ccy="EUR">10159.74</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Dt><Dt>2026-12-11</Dt></Dt>
+      </Bal>
+      <Ntry>
+        <Amt Ccy="EUR">1250.00</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-12-11</Dt></BookgDt>
+        <ValDt><Dt>2026-12-11</Dt></ValDt>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RCDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><EndToEndId>CORRIB-INV-2026-0412</EndToEndId></Refs>
+            <RltdPties>
+              <Dbtr><Pty><Nm>Corrib Retail Ltd</Nm></Pty></Dbtr>
+              <DbtrAcct><Id><IBAN>IE43LABB99010087654321</IBAN></Id></DbtrAcct>
+            </RltdPties>
+            <RmtInf><Ustrd>Invoice INV-2026-0412</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">480.25</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-12-11</Dt></BookgDt>
+        <ValDt><Dt>2026-12-11</Dt></ValDt>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>ICDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><EndToEndId>LW-2026-12-0007</EndToEndId></Refs>
+            <RltdPties>
+              <Cdtr><Pty><Nm>Shannon Office Supplies DAC</Nm></Pty></Cdtr>
+              <CdtrAcct><Id><IBAN>IE42LABB99010024681357</IBAN></Id></CdtrAcct>
+            </RltdPties>
+            <RmtInf><Ustrd>Order 7781</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">3200.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-12-11</Dt></BookgDt>
+        <ValDt><Dt>2026-12-10</Dt></ValDt>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>ICDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><EndToEndId>LW-2026-12-0008</EndToEndId></Refs>
+            <RltdPties>
+              <Cdtr><Pty><Nm>Dodder Property Management Ltd</Nm></Pty></Cdtr>
+              <CdtrAcct><Id><IBAN>IE40LABB99010013572468</IBAN></Id></CdtrAcct>
+            </RltdPties>
+            <RmtInf><Ustrd>Rent December 2026</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">89.99</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-12-11</Dt></BookgDt>
+        <ValDt><Dt>2026-12-14</Dt></ValDt>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RCDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><EndToEndId>BOYNE-RF-55120</EndToEndId></Refs>
+            <RltdPties>
+              <Dbtr><Pty><Nm>Boyne Electronics Ltd</Nm></Pty></Dbtr>
+              <DbtrAcct><Id><IBAN>IE28LABB99010011223344</IBAN></Id></DbtrAcct>
+            </RltdPties>
+            <RmtInf><Ustrd>Refund for order 55120</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">150.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts><Cd>PDNG</Cd></Sts>
+        <ValDt><Dt>2026-12-14</Dt></ValDt>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>ICDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><EndToEndId>LW-2026-12-0009</EndToEndId></Refs>
+            <RltdPties>
+              <Cdtr><Pty><Nm>Barrow Logistics Ltd</Nm></Pty></Cdtr>
+              <CdtrAcct><Id><IBAN>IE38LABB99010055667788</IBAN></Id></CdtrAcct>
+            </RltdPties>
+            <RmtInf><Ustrd>Delivery 2026-12-14</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>
