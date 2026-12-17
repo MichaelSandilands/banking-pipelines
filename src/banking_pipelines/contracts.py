@@ -1,10 +1,14 @@
 """Data contracts: what a valid record looks like, checked by pydantic."""
 
+import json
 import re
+from collections.abc import Iterable
+from dataclasses import dataclass
 from decimal import Decimal
-from typing import Annotated, Literal
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from banking_pipelines.iso20022 import Payment
 
@@ -49,3 +53,46 @@ class PaymentRow(BaseModel):
             creditor_iban=self.creditor_iban,
             remittance=self.remittance,
         )
+
+
+def reasons(error: ValidationError) -> tuple[str, ...]:
+    """Turn a ValidationError into one line per problem, such as "amount: ..."."""
+    return tuple(
+        f"{'.'.join(str(part) for part in problem['loc']) or 'row'}: {problem['msg']}"
+        for problem in error.errors()
+    )
+
+
+@dataclass(frozen=True)
+class Quarantined:
+    """A row that broke the contract, where it was, and why."""
+
+    row_number: int
+    row: dict[str, Any]
+    reasons: tuple[str, ...]
+
+
+def validate_rows(
+    rows: Iterable[dict[str, Any]],
+) -> tuple[list[PaymentRow], list[Quarantined]]:
+    """Check every row against PaymentRow; keep the valid ones, quarantine the rest."""
+    valid: list[PaymentRow] = []
+    quarantined: list[Quarantined] = []
+    for row_number, row in enumerate(rows, start=1):
+        try:
+            valid.append(PaymentRow.model_validate(row))
+        except ValidationError as error:
+            quarantined.append(Quarantined(row_number, row, reasons(error)))
+    return valid, quarantined
+
+
+def write_quarantine(path: Path, quarantined: list[Quarantined]) -> None:
+    """Write quarantined rows to path as JSON Lines, replacing any older file."""
+    with path.open("w", encoding="utf-8") as file:
+        for item in quarantined:
+            line = {
+                "row_number": item.row_number,
+                "row": item.row,
+                "reasons": list(item.reasons),
+            }
+            file.write(json.dumps(line, sort_keys=True, ensure_ascii=False) + "\n")
