@@ -2,9 +2,10 @@
 
 import random
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from typing import Any
 
 import requests
 
@@ -104,3 +105,38 @@ def get_with_retries(
                 f"{url}: HTTP {response.status_code}: {error_detail(response)}"
             )
         return response
+
+
+def gleif_records(
+    session: requests.Session,
+    base_url: str,
+    filters: Mapping[str, str],
+    *,
+    page_size: int = 200,
+) -> Iterator[dict[str, Any]]:
+    """Yield every GLEIF LEI record that matches filters, in LEI order, page by page.
+
+    Raises:
+        FetchError: if more records match than GLEIF's page numbers can reach.
+    """
+    page = 1
+    while True:
+        params = {f"filter[{name}]": value for name, value in filters.items()}
+        params |= {
+            "sort": "lei",
+            "page[size]": str(page_size),
+            "page[number]": str(page),
+        }
+        body = get_with_retries(
+            session, f"{base_url}/lei-records", params=params
+        ).json()
+        pagination = body["meta"]["pagination"]
+        if pagination["total"] > GLEIF_PAGE_LIMIT:
+            raise FetchError(
+                f"{pagination['total']} records match, but page numbers reach only "
+                f"{GLEIF_PAGE_LIMIT}: narrow the filters"
+            )
+        yield from body["data"]
+        if page >= pagination["lastPage"]:
+            return
+        page += 1

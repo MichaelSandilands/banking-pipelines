@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 import requests
 import responses
+from responses import matchers
 
 from banking_pipelines.fetch import (
     TIMEOUT,
@@ -15,10 +16,12 @@ from banking_pipelines.fetch import (
     backoff_seconds,
     error_detail,
     get_with_retries,
+    gleif_records,
     make_session,
     retry_after_seconds,
 )
 
+GLEIF = "https://api.gleif.org/api/v1"
 URL = "https://api.example.test/rates"
 NOW = datetime(2026, 12, 16, 13, 0, 0, tzinfo=UTC)
 
@@ -185,3 +188,71 @@ def test_get_with_retries_always_sets_a_timeout(
     monkeypatch.setattr(session, "get", get)
     get_with_retries(session, URL)
     assert seen["timeout"] == TIMEOUT
+
+
+# Paging
+
+
+def page(number: int, last: int, total: int, leis: list[str]) -> dict[str, Any]:
+    return {
+        "meta": {
+            "pagination": {"currentPage": number, "lastPage": last, "total": total}
+        },
+        "data": [{"id": lei} for lei in leis],
+    }
+
+
+def on_page(number: int, size: int = 2) -> Any:
+    return matchers.query_param_matcher(
+        {
+            "filter[entity.legalAddress.country]": "IE",
+            "sort": "lei",
+            "page[size]": str(size),
+            "page[number]": str(number),
+        }
+    )
+
+
+@responses.activate
+def test_gleif_records_follows_every_page() -> None:
+    url = f"{GLEIF}/lei-records"
+    responses.get(url, json=page(1, 3, 5, ["A", "B"]), match=[on_page(1)])
+    responses.get(url, json=page(2, 3, 5, ["C", "D"]), match=[on_page(2)])
+    responses.get(url, json=page(3, 3, 5, ["E"]), match=[on_page(3)])
+    records = gleif_records(
+        make_session(), GLEIF, {"entity.legalAddress.country": "IE"}, page_size=2
+    )
+    assert [record["id"] for record in records] == ["A", "B", "C", "D", "E"]
+    assert len(responses.calls) == 3
+
+
+@responses.activate
+def test_gleif_records_reads_lazily() -> None:
+    url = f"{GLEIF}/lei-records"
+    responses.get(url, json=page(1, 3, 5, ["A", "B"]), match=[on_page(1)])
+    records = gleif_records(
+        make_session(), GLEIF, {"entity.legalAddress.country": "IE"}, page_size=2
+    )
+    assert next(records)["id"] == "A"
+    assert len(responses.calls) == 1
+
+
+@responses.activate
+def test_gleif_records_refuses_more_than_page_numbers_reach() -> None:
+    url = f"{GLEIF}/lei-records"
+    responses.get(url, json=page(1, 122, 24378, ["A", "B"]), match=[on_page(1)])
+    records = gleif_records(
+        make_session(), GLEIF, {"entity.legalAddress.country": "IE"}, page_size=2
+    )
+    with pytest.raises(FetchError, match="24378 records match"):
+        next(records)
+
+
+@responses.activate
+def test_gleif_records_of_nothing() -> None:
+    url = f"{GLEIF}/lei-records"
+    responses.get(url, json=page(1, 1, 0, []), match=[on_page(1)])
+    records = gleif_records(
+        make_session(), GLEIF, {"entity.legalAddress.country": "IE"}, page_size=2
+    )
+    assert list(records) == []
