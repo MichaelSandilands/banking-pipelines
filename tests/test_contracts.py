@@ -1,6 +1,8 @@
 """Tests for banking_pipelines.contracts, on an invented payments file."""
 
+import json
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -87,3 +89,12 @@ def test_to_payment_keeps_every_value() -> None:
     assert payment.amount == Decimal("480.25")
     assert payment.creditor_iban == "IE42LABB99010024681357"
     assert payment.remittance == "Order 7790"
+
+
+# JSON Schema
+
+
+def test_committed_schema_matches_the_model() -> None:
+    path = Path(__file__).parent.parent / "schemas" / "payment_row.schema.json"
+    committed = json.loads(path.read_text(encoding="utf-8"))
+    assert committed == PaymentRow.model_json_schema()
