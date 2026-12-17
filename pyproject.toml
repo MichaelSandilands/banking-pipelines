@@ -51,7 +51,7 @@ show_missing = true
 fail_under = 90
 
 [tool.ruff.lint]
-extend-select = ["D"]
+extend-select = ["D", "S113"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
