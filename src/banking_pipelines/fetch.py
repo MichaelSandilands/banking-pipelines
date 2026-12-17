@@ -1,5 +1,11 @@
 """Call HTTP APIs carefully: timeouts, retries with backoff and Retry-After, and paging."""
 
+import random
+import time
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+
 import requests
 
 USER_AGENT = (
@@ -35,3 +41,66 @@ def error_detail(response: requests.Response) -> str:
             if "detail" in body:
                 return str(body["detail"])  # problem details (ECB)
     return response.reason
+
+
+def retry_after_seconds(value: str | None, now: datetime) -> float | None:
+    """Return how long a Retry-After header asks us to wait, or None if absent or unreadable.
+
+    The header holds either whole seconds, such as "120", or an HTTP date, such as
+    "Wed, 16 Dec 2026 13:05:00 GMT". A date already past means no wait: 0.0.
+    """
+    if value is None:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except TypeError, ValueError:
+        return None
+    return max(0.0, (when - now).total_seconds())
+
+
+def backoff_seconds(attempt: int, base: float = 1.0, cap: float = 30.0) -> float:
+    """Return a wait before retry number attempt (1, 2, 3, ...): doubling, capped, jittered."""
+    ceiling = min(cap, base * 2 ** (attempt - 1))
+    return random.uniform(ceiling / 2, ceiling)
+
+
+def get_with_retries(
+    session: requests.Session,
+    url: str,
+    *,
+    params: Mapping[str, str] | None = None,
+    attempts: int = 4,
+    sleep: Callable[[float], None] = time.sleep,
+) -> requests.Response:
+    """GET url, retrying network errors and the statuses in RETRY_STATUSES.
+
+    Raises:
+        FetchError: on any other error status, or when the attempts run out.
+    """
+    attempt = 0
+    while True:
+        attempt += 1
+        last = attempt == attempts
+        try:
+            response = session.get(url, params=params, timeout=TIMEOUT)
+        except (requests.ConnectionError, requests.Timeout) as error:
+            if last:
+                raise FetchError(
+                    f"{url}: {type(error).__name__} after {attempts} attempts"
+                ) from error
+            sleep(backoff_seconds(attempt))
+            continue
+        if response.status_code in RETRY_STATUSES and not last:
+            wait = retry_after_seconds(
+                response.headers.get("Retry-After"), datetime.now(UTC)
+            )
+            sleep(backoff_seconds(attempt) if wait is None else wait)
+            continue
+        if not response.ok:
+            raise FetchError(
+                f"{url}: HTTP {response.status_code}: {error_detail(response)}"
+            )
+        return response

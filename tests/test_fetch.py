@@ -1,11 +1,26 @@
 """Tests for banking_pipelines.fetch. No test touches the network: responses fakes it."""
 
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 import requests
+import responses
 
-from banking_pipelines.fetch import USER_AGENT, error_detail, make_session
+from banking_pipelines.fetch import (
+    TIMEOUT,
+    USER_AGENT,
+    FetchError,
+    backoff_seconds,
+    error_detail,
+    get_with_retries,
+    make_session,
+    retry_after_seconds,
+)
+
+URL = "https://api.example.test/rates"
+NOW = datetime(2026, 12, 16, 13, 0, 0, tzinfo=UTC)
 
 
 def fake(status: int, body: str, content_type: str) -> requests.Response:
@@ -58,3 +73,115 @@ def test_error_detail_survives_broken_json() -> None:
 def test_error_detail_survives_json_without_details(body: str) -> None:
     response = fake(400, body, "application/json")
     assert error_detail(response) == "Bad Request"
+
+
+# Retry-After and backoff
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("120", 120.0),
+        (" 7 ", 7.0),
+        ("Wed, 16 Dec 2026 13:05:00 GMT", 300.0),
+        ("Wed, 16 Dec 2026 12:00:00 GMT", 0.0),
+        (None, None),
+        ("soon", None),
+        ("-5", None),
+    ],
+)
+def test_retry_after_seconds(value: str | None, expected: float | None) -> None:
+    assert retry_after_seconds(value, NOW) == expected
+
+
+@pytest.mark.parametrize(
+    ("attempt", "low", "high"), [(1, 0.5, 1), (2, 1, 2), (3, 2, 4), (9, 15, 30)]
+)
+def test_backoff_doubles_and_is_capped(attempt: int, low: float, high: float) -> None:
+    for _ in range(50):
+        assert low <= backoff_seconds(attempt) <= high
+
+
+# Retries
+
+
+@responses.activate
+def test_get_with_retries_returns_at_once_when_ok() -> None:
+    responses.get(URL, json={"rate": "1.0733"})
+    waits: list[float] = []
+    response = get_with_retries(make_session(), URL, sleep=waits.append)
+    assert response.json() == {"rate": "1.0733"}
+    assert waits == []
+
+
+@responses.activate
+def test_get_with_retries_honours_retry_after() -> None:
+    responses.get(URL, status=429, headers={"Retry-After": "7"})
+    responses.get(URL, status=503, headers={"Retry-After": "2"})
+    responses.get(URL, json={"rate": "1.0733"})
+    waits: list[float] = []
+    get_with_retries(make_session(), URL, sleep=waits.append)
+    assert waits == [7.0, 2.0]
+    assert len(responses.calls) == 3
+
+
+@responses.activate
+def test_get_with_retries_backs_off_without_retry_after() -> None:
+    responses.get(URL, status=502)
+    responses.get(URL, json={})
+    waits: list[float] = []
+    get_with_retries(make_session(), URL, sleep=waits.append)
+    assert len(waits) == 1
+    assert 0.5 <= waits[0] <= 1
+
+
+@responses.activate
+def test_get_with_retries_retries_a_timeout() -> None:
+    responses.get(URL, body=requests.ReadTimeout("read timed out"))
+    responses.get(URL, json={})
+    waits: list[float] = []
+    assert get_with_retries(make_session(), URL, sleep=waits.append).ok
+    assert len(waits) == 1
+
+
+@responses.activate
+def test_get_with_retries_gives_up_after_its_attempts() -> None:
+    responses.get(URL, body=requests.ConnectionError("connection refused"))
+    waits: list[float] = []
+    with pytest.raises(FetchError, match="ConnectionError after 3 attempts"):
+        get_with_retries(make_session(), URL, attempts=3, sleep=waits.append)
+    assert len(responses.calls) == 3
+    assert len(waits) == 2
+
+
+@responses.activate
+def test_get_with_retries_reports_the_last_retryable_status() -> None:
+    responses.get(URL, status=503, json={"detail": "maintenance"})
+    with pytest.raises(FetchError, match="HTTP 503: maintenance"):
+        get_with_retries(make_session(), URL, attempts=2, sleep=lambda _: None)
+
+
+@responses.activate
+def test_get_with_retries_never_retries_a_client_error(fixtures_dir: Path) -> None:
+    body = saved(fixtures_dir, "gleif/gleif_ie_size201_page1.json")
+    responses.get(URL, status=400, body=body, content_type="application/vnd.api+json")
+    with pytest.raises(
+        FetchError, match="HTTP 400: The page.size must be between 1 and 200"
+    ):
+        get_with_retries(make_session(), URL, sleep=lambda _: None)
+    assert len(responses.calls) == 1
+
+
+def test_get_with_retries_always_sets_a_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def get(url: str, **kwargs: Any) -> requests.Response:
+        seen.update(kwargs)
+        return fake(200, "{}", "application/json")
+
+    session = make_session()
+    monkeypatch.setattr(session, "get", get)
+    get_with_retries(session, URL)
+    assert seen["timeout"] == TIMEOUT
