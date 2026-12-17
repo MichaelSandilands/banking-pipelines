@@ -21,10 +21,12 @@ class FetchError(RuntimeError):
     """An HTTP call that failed for good: out of retries, or not worth retrying."""
 
 
-def make_session() -> requests.Session:
-    """Return a session that names this project in its User-Agent header."""
+def make_session(token: str | None = None) -> requests.Session:
+    """Return a session that names this project, and sends a bearer token if given."""
     session = requests.Session()
     session.headers["User-Agent"] = USER_AGENT
+    if token is not None:
+        session.headers["Authorization"] = f"Bearer {token}"
     return session
 
 

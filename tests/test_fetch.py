@@ -256,3 +256,13 @@ def test_gleif_records_of_nothing() -> None:
         make_session(), GLEIF, {"entity.legalAddress.country": "IE"}, page_size=2
     )
     assert list(records) == []
+
+
+# Authentication
+
+
+@responses.activate
+def test_a_token_goes_in_the_authorization_header() -> None:
+    responses.get(URL, json={})
+    get_with_retries(make_session(token="test-token"), URL)
+    assert responses.calls[0].request.headers["Authorization"] == "Bearer test-token"
