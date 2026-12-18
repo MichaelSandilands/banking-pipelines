@@ -9,11 +9,21 @@ from typing import Annotated
 
 import duckdb
 import typer
+from dlt.pipeline.exceptions import PipelineStepFailed
 from pydantic import ValidationError
 
 from banking_pipelines.contracts import validate_rows, write_quarantine
 from banking_pipelines.db import count_rates, create_tables, load_rates
 from banking_pipelines.ecb import read_ecb_rates
+from banking_pipelines.gleif_dlt import (
+    CONTRACT,
+    check_load,
+    failure_reason,
+    gleif_pipeline,
+    gleif_source,
+    loaded_rows,
+    new_columns,
+)
 from banking_pipelines.incremental import (
     SchemaDriftError,
     finish_run,
@@ -180,3 +190,55 @@ def apply_rate_changes(
         log.error("run failed", extra={"reason": str(error).splitlines()[0]})
         raise typer.Exit(ExitCode.FAILED) from error
     log.info("run finished", extra={"rows_in": len(changes), **counts})
+
+
+@app.command("load-gleif")
+def load_gleif(
+    since: Annotated[
+        str,
+        typer.Option(help="First run only: load records updated on or after this day."),
+    ] = "2026-12-01",
+    country: Annotated[
+        str, typer.Option(help="The country of the legal address, such as IE.")
+    ] = "IE",
+    base_url: Annotated[
+        str | None, typer.Option(help="GLEIF's API, or a stand-in. Beats .env.")
+    ] = None,
+    database: Annotated[
+        Path | None, typer.Option(help="The DuckDB file to load into. Beats .env.")
+    ] = None,
+    log_json: Annotated[
+        bool,
+        typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
+    ] = True,
+) -> None:
+    """Load GLEIF records updated since the last run, with dlt, then check them."""
+    configure_logging(new_run_id(), json_format=log_json)
+    settings = Settings()
+    url = base_url or settings.gleif_base_url
+    target = database or settings.database
+    log.info("run started", extra={"command": "load-gleif", "source": url})
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pipeline = gleif_pipeline(target)
+    try:
+        info = pipeline.run(
+            gleif_source(url, country, f"{since}T00:00:00Z"), schema_contract=CONTRACT
+        )
+    except PipelineStepFailed as error:
+        pipeline.abort_packages()
+        log.error(
+            "run failed", extra={"step": error.step, "reason": failure_reason(error)}
+        )
+        raise typer.Exit(ExitCode.FAILED) from error
+    with duckdb.connect(target) as connection:
+        problems = check_load(connection)
+    log.info(
+        "run finished",
+        extra={
+            "loaded": loaded_rows(pipeline, "lei_records"),
+            "new_columns": new_columns(info),
+            "problems": problems,
+        },
+    )
+    if problems:
+        raise typer.Exit(ExitCode.FAILED)

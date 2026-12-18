@@ -11,3 +11,4 @@ wheels/
 .coverage
 .env
 data/
+.dlt/secrets.toml
