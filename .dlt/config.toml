@@ -1,0 +1,4 @@
+[runtime]
+dlthub_telemetry = false
+log_level = "ERROR"
+
