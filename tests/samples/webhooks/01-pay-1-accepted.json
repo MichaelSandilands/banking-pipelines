@@ -1,0 +1,1 @@
+{"type": "payment.accepted", "payment_id": "pay_0001", "sequence": 1, "occurred_at": "2026-12-17T09:00:00Z", "amount": "1250.00", "currency": "EUR"}

@@ -14,7 +14,9 @@ from pydantic import ValidationError
 
 from banking_pipelines.contracts import validate_rows, write_quarantine
 from banking_pipelines.db import count_rates, create_tables, load_rates
+from banking_pipelines.delivery import send_event
 from banking_pipelines.ecb import read_ecb_rates
+from banking_pipelines.fetch import FetchError, make_session
 from banking_pipelines.gleif_dlt import (
     CONTRACT,
     check_load,
@@ -242,3 +244,41 @@ def load_gleif(
     )
     if problems:
         raise typer.Exit(ExitCode.FAILED)
+
+
+@app.command("send-webhooks")
+def send_webhooks(
+    events: Annotated[
+        list[Path], typer.Argument(help="Event files to send, in this order.")
+    ],
+    url: Annotated[
+        str, typer.Option(help="The receiver's address.")
+    ] = "http://127.0.0.1:8015/webhooks/payments",
+    attempts: Annotated[int, typer.Option(help="Tries for each event.")] = 5,
+    log_json: Annotated[
+        bool,
+        typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
+    ] = True,
+) -> None:
+    """Send payment events to a receiver, signed, as a payment processor would."""
+    configure_logging(new_run_id(), json_format=log_json)
+    secret = Settings().webhook_secret
+    if secret is None:
+        log.error("run failed", extra={"reason": "set BANKING_WEBHOOK_SECRET in .env"})
+        raise typer.Exit(ExitCode.FAILED)
+    session = make_session()
+    for path in events:
+        webhook_id = f"msg_{path.stem}"
+        try:
+            response = send_event(
+                session,
+                url,
+                secret.get_secret_value(),
+                webhook_id,
+                path.read_bytes(),
+                attempts=attempts,
+            )
+        except (OSError, FetchError) as error:
+            log.error("run failed", extra={"event": path.name, "reason": str(error)})
+            raise typer.Exit(ExitCode.FAILED) from error
+        typer.echo(f"{path.name}: {response.json()['outcome']}")
