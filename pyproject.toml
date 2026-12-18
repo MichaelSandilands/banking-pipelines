@@ -1,6 +1,6 @@
 [project]
 name = "banking-pipelines"
-version = "0.2.0"
+version = "0.3.0"
 description = "Data pipelines for a Tier 1 bank: rates, reference data, payments and events."
 readme = "README.md"
 authors = [
