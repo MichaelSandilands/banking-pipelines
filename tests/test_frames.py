@@ -9,7 +9,15 @@ import pyarrow as pa
 import pytest
 
 from banking_pipelines.ecb import EcbRate, read_ecb_rates
-from banking_pipelines.frames import RATES_SCHEMA, month_end_rates, rates_table
+from banking_pipelines.frames import (
+    RATES_SCHEMA,
+    SchemaMismatchError,
+    month_end_rates,
+    rate_ranges,
+    rates_table,
+    read_parquet,
+    write_parquet,
+)
 
 
 @pytest.fixture
@@ -44,6 +52,21 @@ def test_rates_table_refuses_too_many_decimal_places() -> None:
         rates_table([too_precise])
 
 
+def test_parquet_round_trip(table: pa.Table, tmp_path: Path) -> None:
+    path = tmp_path / "rates.parquet"
+    write_parquet(table, path)
+    assert read_parquet(path, RATES_SCHEMA).equals(table)
+    assert [p.name for p in tmp_path.iterdir()] == ["rates.parquet"]
+
+
+def test_read_parquet_refuses_another_schema(table: pa.Table, tmp_path: Path) -> None:
+    path = tmp_path / "rates.parquet"
+    floats = table.set_column(2, "rate", table.column("rate").cast(pa.float64()))
+    write_parquet(floats, path)
+    with pytest.raises(SchemaMismatchError, match="rate: double"):
+        read_parquet(path, RATES_SCHEMA)
+
+
 def test_month_end_rates(table: pa.Table) -> None:
     result = month_end_rates(pl.DataFrame(table).lazy()).collect()
     assert result.height == 8
@@ -56,3 +79,12 @@ def test_month_end_rates(table: pa.Table) -> None:
 
 def test_month_end_rates_is_lazy(table: pa.Table) -> None:
     assert isinstance(month_end_rates(pl.DataFrame(table).lazy()), pl.LazyFrame)
+
+
+def test_rate_ranges(table: pa.Table) -> None:
+    result = rate_ranges(table).to_pylist()
+    assert [row["currency"] for row in result] == ["CHF", "GBP", "JPY", "USD"]
+    assert {row["days"] for row in result} == {30}
+    usd = result[3]
+    assert usd["low"] <= Decimal("1.0894") <= usd["high"]
+    assert isinstance(usd["low"], Decimal)
