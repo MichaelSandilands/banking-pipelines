@@ -1,16 +1,19 @@
 """Bank statements end to end: checked, converted to euros at the day's rate, loaded once."""
 
-from datetime import date, timedelta
+import hashlib
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import duckdb
 import pyarrow as pa
+from lxml import etree
 
 from banking_pipelines.atomic import write_atomic
 from banking_pipelines.frames import write_parquet
-from banking_pipelines.iso20022 import Entry
+from banking_pipelines.iso20022 import NS, Entry, read_balances, read_entries
 from banking_pipelines.money import round_money
+from banking_pipelines.xml_safe import UnsafeXmlError, parse_xml, xsd_errors
 
 MAX_RATE_AGE = (
     7  # days to look back for a rate: covers weekends and TARGET closing days
@@ -116,7 +119,61 @@ def load_statement(
 
     Raise StatementRejected, with the reason, for anything that must not be loaded.
     """
-    raise NotImplementedError
+    data = path.read_bytes()
+    try:
+        root = parse_xml(data)
+    except (UnsafeXmlError, etree.XMLSyntaxError) as error:
+        raise StatementRejected(f"not safe, well-formed XML: {error}") from error
+    errors = xsd_errors(root, xsd)
+    if errors:
+        raise StatementRejected(f"breaks the schema: {errors[0]}")
+    statement_id = root.findtext("c:BkToCstmrStmt/c:Stmt/c:Id", namespaces=NS) or ""
+    sha256 = hashlib.sha256(data).hexdigest()
+    create_tables(connection)
+    seen = connection.execute(
+        "SELECT sha256 FROM statements WHERE statement_id = ?", [statement_id]
+    ).fetchone()
+    if seen is not None:
+        if seen[0] != sha256:
+            raise StatementRejected(
+                f"{statement_id} was loaded before, with other content"
+            )
+        return None
+    entries = read_entries(root)
+    problems = check_totals(read_balances(root), entries)
+    if problems:
+        raise StatementRejected(problems[0])
+    rows = []
+    for line, entry in enumerate(entries, start=1):
+        rate_date, rate = rate_for(connection, entry.currency, entry.booking_date)
+        rows.append(
+            (
+                statement_id,
+                line,
+                entry.account,
+                entry.booking_date,
+                entry.amount,
+                entry.currency,
+                rate_date,
+                rate,
+                to_eur(entry.amount, rate),
+                entry.counterparty,
+            )
+        )
+    account = root.findtext("c:BkToCstmrStmt/c:Stmt/c:Acct/c:Id/c:IBAN", namespaces=NS)
+    # One transaction: if anything fails, closing the connection rolls it back.
+    connection.execute("BEGIN TRANSACTION")
+    connection.execute(
+        "INSERT INTO statements VALUES (?, ?, ?, ?, ?)",
+        [statement_id, sha256, account, len(rows), datetime.now(UTC)],
+    )
+    if rows:
+        connection.executemany(
+            "INSERT INTO statement_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    connection.execute("COMMIT")
+    return len(rows)
 
 
 def write_entries(connection: duckdb.DuckDBPyConnection, day: date, path: Path) -> int:
