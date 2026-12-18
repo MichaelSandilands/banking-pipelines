@@ -79,7 +79,14 @@ def check_columns(
     found: Sequence[str], expected: Sequence[str], allowed_extra: Collection[str] = ()
 ) -> None:
     """Raise SchemaDriftError if a column is missing, or one is there that nobody expected."""
-    raise NotImplementedError
+    missing = [name for name in expected if name not in found]
+    unexpected = [
+        name for name in found if name not in expected and name not in allowed_extra
+    ]
+    if missing or unexpected:
+        raise SchemaDriftError(
+            f"columns changed: missing {missing}, unexpected {unexpected}"
+        )
 
 
 def read_ecb_changes(path: Path) -> list[RateChange]:
