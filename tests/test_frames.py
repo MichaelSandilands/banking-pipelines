@@ -4,11 +4,12 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+import polars as pl
 import pyarrow as pa
 import pytest
 
 from banking_pipelines.ecb import EcbRate, read_ecb_rates
-from banking_pipelines.frames import RATES_SCHEMA, rates_table
+from banking_pipelines.frames import RATES_SCHEMA, month_end_rates, rates_table
 
 
 @pytest.fixture
@@ -41,3 +42,17 @@ def test_rates_table_refuses_too_many_decimal_places() -> None:
     too_precise = EcbRate("USD", date(2026, 12, 15), Decimal("1.0733001"))
     with pytest.raises(pa.ArrowInvalid, match="would cause data loss"):
         rates_table([too_precise])
+
+
+def test_month_end_rates(table: pa.Table) -> None:
+    result = month_end_rates(pl.DataFrame(table).lazy()).collect()
+    assert result.height == 8
+    usd = result.filter(pl.col("currency") == "USD").rows()
+    assert usd == [
+        ("USD", date(2026, 11, 1), date(2026, 11, 30), Decimal("1.0894")),
+        ("USD", date(2026, 12, 1), date(2026, 12, 11), Decimal("1.0820")),
+    ]
+
+
+def test_month_end_rates_is_lazy(table: pa.Table) -> None:
+    assert isinstance(month_end_rates(pl.DataFrame(table).lazy()), pl.LazyFrame)

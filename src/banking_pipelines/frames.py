@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 
+import polars as pl
 import pyarrow as pa
 
 from banking_pipelines.ecb import EcbRate
@@ -25,4 +26,14 @@ def rates_table(rates: Iterable[EcbRate]) -> pa.Table:
             "rate": [rate.rate for rate in rows],
         },
         schema=RATES_SCHEMA,
+    )
+
+
+def month_end_rates(rates: pl.LazyFrame) -> pl.LazyFrame:
+    """Return each currency's last rate in each month, the rate for month-end revaluation."""
+    return (
+        rates.sort("currency", "rate_date")
+        .group_by("currency", pl.col("rate_date").dt.month_start().alias("month"))
+        .agg(pl.col("rate_date").last(), pl.col("rate").last())
+        .sort("currency", "month")
     )
