@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
+from banking_pipelines.atomic import write_atomic
 from banking_pipelines.iso20022 import Payment
 
 IBAN_SHAPE = r"^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$"
@@ -87,12 +88,18 @@ def validate_rows(
 
 
 def write_quarantine(path: Path, quarantined: list[Quarantined]) -> None:
-    """Write quarantined rows to path as JSON Lines, replacing any older file."""
-    with path.open("w", encoding="utf-8") as file:
-        for item in quarantined:
-            line = {
+    """Write quarantined rows to path as JSON Lines, replacing any older file in one step."""
+    lines = [
+        json.dumps(
+            {
                 "row_number": item.row_number,
                 "row": item.row,
                 "reasons": list(item.reasons),
-            }
-            file.write(json.dumps(line, sort_keys=True, ensure_ascii=False) + "\n")
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        + "\n"
+        for item in quarantined
+    ]
+    write_atomic(path, "".join(lines).encode("utf-8"))
