@@ -1,0 +1,1 @@
+{"type": "payment.rejected", "payment_id": "pay_0002", "sequence": 2, "occurred_at": "2026-12-17T09:12:00Z", "amount": "80.40", "currency": "EUR"}

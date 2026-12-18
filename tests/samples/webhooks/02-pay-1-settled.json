@@ -1,0 +1,1 @@
+{"type": "payment.settled", "payment_id": "pay_0001", "sequence": 2, "occurred_at": "2026-12-17T09:05:00Z", "amount": "1250.00", "currency": "EUR"}
