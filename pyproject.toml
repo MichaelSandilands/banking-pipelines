@@ -12,6 +12,7 @@ dependencies = [
     "lxml>=6.2.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
+    "requests>=2.34.2",
 ]
 
 [project.scripts]
@@ -27,9 +28,11 @@ dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
+    "responses>=0.26.3",
     "ruff>=0.17.7",
     "types-jsonschema>=4.26.0.20261006",
     "types-lxml>=2026.2.16",
+    "types-requests>=2.33.0.20261030",
 ]
 
 [tool.pytest]
@@ -48,7 +51,7 @@ show_missing = true
 fail_under = 90
 
 [tool.ruff.lint]
-extend-select = ["D"]
+extend-select = ["D", "S113"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

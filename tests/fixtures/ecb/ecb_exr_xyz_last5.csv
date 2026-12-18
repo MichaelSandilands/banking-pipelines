@@ -1,0 +1,1 @@
+{"detail":"No Series was returned for the query: <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><DataQuery dataflowId=\"EXR\" detail=\"FULL\" type=\"SINGLE_QUERY\" lastNObservations=\"5\" includeHistory=\"false\"><SeriesKeys><SeriesKey>D.XYZ.EUR.SP00.A</SeriesKey></SeriesKeys></DataQuery>","status":404,"title":"Not Found","type":"/service/data/EXR/D.XYZ.EUR.SP00.A"}
