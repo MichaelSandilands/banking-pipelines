@@ -94,7 +94,19 @@ def to_eur(amount: Decimal, rate: Decimal) -> Decimal:
 
 def check_totals(balances: dict[str, Decimal], entries: list[Entry]) -> list[str]:
     """Return why a statement doesn't add up: opening plus movements must equal closing."""
-    raise NotImplementedError
+    missing = [code for code in ("OPBD", "CLBD") if code not in balances]
+    if missing:
+        return [f"no {code} balance" for code in missing]
+    moved = sum((entry.amount for entry in entries), Decimal(0))
+    expected = balances["OPBD"] + moved
+    if expected != balances["CLBD"]:
+        return [
+            (
+                f"opening {balances['OPBD']} plus movements {moved} is {expected},"
+                f" but closing is {balances['CLBD']}"
+            )
+        ]
+    return []
 
 
 def load_statement(

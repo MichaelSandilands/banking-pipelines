@@ -13,6 +13,7 @@ from banking_pipelines.ecb import EcbRate
 from banking_pipelines.iso20022 import Entry
 from banking_pipelines.statements import (
     MissingRate,
+    check_totals,
     rate_for,
     to_eur,
 )
@@ -93,3 +94,19 @@ def test_rate_for_refuses_when_there_is_no_recent_rate(
 )
 def test_to_eur_rounds_half_to_even(amount: str, rate: str, expected: str) -> None:
     assert to_eur(Decimal(amount), Decimal(rate)) == Decimal(expected)
+
+
+def test_totals_that_add_up_have_no_problems() -> None:
+    balances = {"OPBD": Decimal("100.00"), "CLBD": Decimal("70.50")}
+    assert check_totals(balances, [entry("20.50"), entry("-50.00")]) == []
+
+
+def test_totals_that_do_not_add_up_say_by_how_much() -> None:
+    balances = {"OPBD": Decimal("100.00"), "CLBD": Decimal("70.51")}
+    assert check_totals(balances, [entry("20.50"), entry("-50.00")]) == [
+        "opening 100.00 plus movements -29.50 is 70.50, but closing is 70.51"
+    ]
+
+
+def test_totals_need_both_balances() -> None:
+    assert check_totals({}, []) == ["no OPBD balance", "no CLBD balance"]
