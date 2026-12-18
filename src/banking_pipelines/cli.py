@@ -2,6 +2,7 @@
 
 import csv
 import logging
+from datetime import UTC, datetime
 from enum import IntEnum
 from pathlib import Path
 from typing import Annotated
@@ -13,6 +14,13 @@ from pydantic import ValidationError
 from banking_pipelines.contracts import validate_rows, write_quarantine
 from banking_pipelines.db import count_rates, create_tables, load_rates
 from banking_pipelines.ecb import read_ecb_rates
+from banking_pipelines.incremental import (
+    SchemaDriftError,
+    finish_run,
+    merge_rates,
+    read_ecb_changes,
+    start_run,
+)
 from banking_pipelines.logs import configure_logging, new_run_id
 from banking_pipelines.settings import Settings
 
@@ -117,3 +125,58 @@ def load_rates_command(
         log.error("run failed", extra={"reason": str(error).splitlines()[0]})
         raise typer.Exit(ExitCode.FAILED) from error
     log.info("run finished", extra={"loaded": loaded, "total": total})
+
+
+@app.command("apply-rate-changes")
+def apply_rate_changes(
+    changes_file: Annotated[
+        Path,
+        typer.Argument(
+            help="An ECB CSV file: every rate, or the changes since a moment."
+        ),
+    ],
+    database: Annotated[
+        Path | None, typer.Option(help="The DuckDB file to load into. Beats .env.")
+    ] = None,
+    log_json: Annotated[
+        bool,
+        typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
+    ] = True,
+) -> None:
+    """Apply ECB rate changes with MERGE, safe to repeat, and record the run in run_log."""
+    run_id = new_run_id()
+    configure_logging(run_id, json_format=log_json)
+    log.info(
+        "run started",
+        extra={"command": "apply-rate-changes", "source": str(changes_file)},
+    )
+    try:
+        settings = Settings() if database is None else Settings(database=database)
+        settings.database.parent.mkdir(parents=True, exist_ok=True)
+        with duckdb.connect(settings.database) as connection:
+            create_tables(connection)
+            start_run(connection, run_id, "ecb_rates", datetime.now(UTC))
+            try:
+                changes = read_ecb_changes(changes_file)
+                connection.execute("BEGIN TRANSACTION")
+                try:
+                    counts = merge_rates(connection, changes)
+                except duckdb.Error:
+                    connection.execute("ROLLBACK")
+                    raise
+                finish_run(
+                    connection,
+                    run_id,
+                    datetime.now(UTC),
+                    "succeeded",
+                    counts,
+                    len(changes),
+                )
+                connection.execute("COMMIT")
+            except OSError, SchemaDriftError, duckdb.Error:
+                finish_run(connection, run_id, datetime.now(UTC), "failed")
+                raise
+    except (OSError, ValidationError, SchemaDriftError, duckdb.Error) as error:
+        log.error("run failed", extra={"reason": str(error).splitlines()[0]})
+        raise typer.Exit(ExitCode.FAILED) from error
+    log.info("run finished", extra={"rows_in": len(changes), **counts})
