@@ -22,3 +22,4 @@ class Settings(BaseSettings):
     database: Path = Path("data/warehouse.duckdb")
     gleif_base_url: str = "https://api.gleif.org/api/v1"
     api_token: SecretStr | None = None
+    webhook_secret: SecretStr | None = None
