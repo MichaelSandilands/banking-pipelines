@@ -1,4 +1,4 @@
-"""Every working day after the ECB publishes: apply the day's rate changes, then export them.
+"""Every working day after the ECB publishes: apply rate changes, load statements, export.
 
 The DAG only runs commands. The logic lives in banking-pipelines, where it is typed and tested.
 """
@@ -27,16 +27,20 @@ CHANGES = "tests/fixtures/ecb/ecb_exr_four_updated_after_week_ago.csv"
     tags=["banking-pipelines"],
 )
 def ecb_rates_daily() -> None:
-    """Apply the ECB's rate changes, then export the day's rates."""
+    """Apply the ECB's rate changes, load the day's statements, then export its rates."""
     apply_changes = BashOperator(
         task_id="apply_rate_changes",
         bash_command=f"{RUN} apply-rate-changes {CHANGES}",
+    )
+    statements = BashOperator(
+        task_id="run_daily",
+        bash_command=RUN + " run-daily --date {{ ds }}",
     )
     export = BashOperator(
         task_id="export_rates",
         bash_command=RUN + " export-rates --date {{ ds }}",
     )
-    apply_changes >> export
+    apply_changes >> statements >> export  # one after another: DuckDB has one writer
 
 
 ecb_rates_daily()
