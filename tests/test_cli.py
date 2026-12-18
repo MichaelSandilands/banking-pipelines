@@ -3,19 +3,26 @@
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
-from typer.testing import CliRunner
+import responses
+from typer.testing import CliRunner, Result
 
 from banking_pipelines.cli import ExitCode, app
+from banking_pipelines.gleif_dlt import gleif_pipeline
 
 runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
 def empty_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run each test in an empty folder, with no BANKING_ environment variables."""
+    """Run each test in an empty folder, with no BANKING_ environment variables.
+
+    The folder gets a copy of the project's .dlt settings, so dlt behaves as it does here.
+    """
+    shutil.copytree(Path(".dlt"), tmp_path / ".dlt")
     monkeypatch.chdir(tmp_path)
     for name in ("LANDING_DIR", "QUARANTINE_DIR", "GLEIF_BASE_URL", "API_TOKEN"):
         monkeypatch.delenv(f"BANKING_{name}", raising=False)
@@ -189,3 +196,55 @@ def test_a_failed_merge_changes_nothing(
     result = runner.invoke(app, ["apply-rate-changes", str(ecb_full)])
     assert result.exit_code == ExitCode.FAILED
     assert run_log() == [("failed", None, None, None, None)]
+
+
+GLEIF = "https://api.gleif.org/api/v1/lei-records"
+
+
+@pytest.fixture
+def gleif_page(fixtures_dir: Path) -> dict[str, Any]:
+    """Return a recorded GLEIF answer of 50 records, as the only page."""
+    page: dict[str, Any] = json.loads(
+        (fixtures_dir / "gleif" / "gleif_ie_general_page1.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    page["meta"]["pagination"]["lastPage"] = 1
+    return page
+
+
+def load_gleif(page: dict[str, Any]) -> Result:
+    """Run load-gleif once, with GLEIF answering page."""
+    with responses.RequestsMock() as mock:
+        mock.get(GLEIF, json=page)
+        return runner.invoke(app, ["load-gleif", "--since", "2018-01-01"])
+
+
+def test_load_gleif_loads_then_loads_nothing_new(gleif_page: dict[str, Any]) -> None:
+    first = load_gleif(gleif_page)
+    second = load_gleif(gleif_page)
+    assert first.exit_code == second.exit_code == ExitCode.OK
+    assert logs(first.stderr)[-1]["loaded"] == 50
+    assert logs(second.stderr)[-1]["loaded"] == 0
+    assert logs(second.stderr)[-1]["new_columns"] == 0
+
+
+def test_load_gleif_stops_on_a_changed_type(gleif_page: dict[str, Any]) -> None:
+    load_gleif(gleif_page)
+    registration = gleif_page["data"][0]["attributes"]["registration"]
+    registration.update(
+        lastUpdateDate="2026-12-17T09:00:00Z", nextRenewalDate="not known"
+    )
+    result = load_gleif(gleif_page)
+    assert result.exit_code == ExitCode.FAILED
+    failure = logs(result.stderr)[-1]
+    assert failure["step"] == "normalize"
+    assert "data_types` are frozen" in str(failure["reason"])
+    assert not gleif_pipeline(Path("data/warehouse.duckdb")).has_pending_data
+
+
+def test_load_gleif_fails_when_the_checks_do(gleif_page: dict[str, Any]) -> None:
+    gleif_page["data"][0]["id"] = "NOT-THE-LEI"
+    result = load_gleif(gleif_page)
+    assert result.exit_code == ExitCode.FAILED
+    assert logs(result.stderr)[-1]["problems"] == ["ids that are not the LEI: 1"]
