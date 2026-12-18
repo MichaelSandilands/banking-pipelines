@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from banking_pipelines.atomic import write_atomic
 from banking_pipelines.naming import raw_file_name
 
 
@@ -30,7 +31,7 @@ def land_text(folder: Path, source: str, business_date: str, text: str) -> Lande
     data = text.encode("utf-8")
     if path.exists() and path.read_bytes() != data:
         raise FileExistsError(f"{path.name} was already landed with different content")
-    path.write_bytes(data)
+    write_atomic(path, data)
     return LandedFile(
         source=source,
         business_date=business_date,

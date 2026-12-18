@@ -1,0 +1,118 @@
+"""Tests for the banking-pipelines command. Each runs in an empty folder, away from .env."""
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from banking_pipelines.cli import ExitCode, app
+
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def empty_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run each test in an empty folder, with no BANKING_ environment variables."""
+    monkeypatch.chdir(tmp_path)
+    for name in ("LANDING_DIR", "QUARANTINE_DIR", "GLEIF_BASE_URL", "API_TOKEN"):
+        monkeypatch.delenv(f"BANKING_{name}", raising=False)
+
+
+@pytest.fixture
+def payments(samples_dir: Path, tmp_path: Path) -> Path:
+    path = tmp_path / "payments.csv"
+    shutil.copy(samples_dir / "payments.csv", path)
+    return path
+
+
+def logs(stderr: str) -> list[dict[str, object]]:
+    return [json.loads(line) for line in stderr.splitlines()]
+
+
+def test_no_arguments_shows_help() -> None:
+    result = runner.invoke(app, [])
+    assert result.exit_code == ExitCode.USAGE
+    assert "check-payments" in result.output
+
+
+def test_show_settings_hides_the_token() -> None:
+    Path(".env").write_text("BANKING_API_TOKEN=test-token\n", encoding="utf-8")
+    result = runner.invoke(app, ["show-settings"])
+    assert result.exit_code == ExitCode.OK
+    assert json.loads(result.stdout)["api_token"] == "**********"
+    assert "test-token" not in result.output
+
+
+def test_check_payments_quarantines_bad_rows(payments: Path) -> None:
+    result = runner.invoke(app, ["check-payments", str(payments)])
+    assert result.exit_code == ExitCode.QUARANTINED
+    quarantine = Path("data/quarantine/payments.quarantine.jsonl")
+    assert len(quarantine.read_text(encoding="utf-8").splitlines()) == 5
+
+
+def test_check_payments_logs_json_with_one_run_id(payments: Path) -> None:
+    result = runner.invoke(app, ["check-payments", str(payments)])
+    started, finished = logs(result.stderr)
+    assert started["message"] == "run started"
+    assert finished["message"] == "run finished"
+    assert (finished["rows"], finished["valid"], finished["quarantined"]) == (8, 3, 5)
+    assert started["run_id"] == finished["run_id"]
+
+
+def test_check_payments_succeeds_when_every_row_is_valid(payments: Path) -> None:
+    lines = payments.read_text(encoding="utf-8").splitlines()
+    payments.write_text("\n".join(lines[:4]) + "\n", encoding="utf-8")
+    result = runner.invoke(app, ["check-payments", str(payments)])
+    assert result.exit_code == ExitCode.OK
+    assert (
+        Path("data/quarantine/payments.quarantine.jsonl").read_text(encoding="utf-8")
+        == ""
+    )
+
+
+def test_the_option_beats_the_environment_and_env_file(
+    payments: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Path(".env").write_text("BANKING_QUARANTINE_DIR=from-env-file\n", encoding="utf-8")
+    monkeypatch.setenv("BANKING_QUARANTINE_DIR", "from-environment")
+    runner.invoke(app, ["check-payments", str(payments)])
+    assert Path("from-environment/payments.quarantine.jsonl").exists()
+    runner.invoke(
+        app, ["check-payments", str(payments), "--quarantine-dir", "from-option"]
+    )
+    assert Path("from-option/payments.quarantine.jsonl").exists()
+    assert not Path("from-env-file").exists()
+
+
+def test_the_env_file_beats_the_default(payments: Path) -> None:
+    Path(".env").write_text("BANKING_QUARANTINE_DIR=from-env-file\n", encoding="utf-8")
+    runner.invoke(app, ["check-payments", str(payments)])
+    assert Path("from-env-file/payments.quarantine.jsonl").exists()
+
+
+def test_check_payments_fails_on_a_missing_file() -> None:
+    result = runner.invoke(app, ["check-payments", "no-such-file.csv"])
+    assert result.exit_code == ExitCode.FAILED
+    failed = logs(result.stderr)[-1]
+    assert failed["level"] == "ERROR"
+    assert "No such file or directory" in str(failed["reason"])
+
+
+def test_check_payments_fails_on_bad_settings(payments: Path) -> None:
+    Path(".env").write_text("BANKING_QUARANTINE_DIRR=typo\n", encoding="utf-8")
+    result = runner.invoke(app, ["check-payments", str(payments)])
+    assert result.exit_code == ExitCode.FAILED
+    assert "validation error for Settings" in str(logs(result.stderr)[-1]["reason"])
+
+
+def test_check_payments_can_log_text(payments: Path) -> None:
+    result = runner.invoke(app, ["check-payments", str(payments), "--log-text"])
+    assert "INFO banking_pipelines.cli [" in result.stderr
+
+
+def test_an_unknown_option_is_a_usage_error(payments: Path) -> None:
+    result = runner.invoke(app, ["check-payments", str(payments), "--colour", "red"])
+    assert result.exit_code == ExitCode.USAGE
+    assert "No such option" in result.output
