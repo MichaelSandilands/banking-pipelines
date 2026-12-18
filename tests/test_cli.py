@@ -332,3 +332,61 @@ def test_export_rates_refuses_a_bad_date() -> None:
 def test_export_rates_fails_without_a_warehouse() -> None:
     result = runner.invoke(app, ["export-rates", "--date", "2026-12-11"])
     assert result.exit_code == ExitCode.FAILED
+
+
+@pytest.fixture
+def daily(samples_dir: Path, fixtures_dir: Path, iso20022_dir: Path) -> None:
+    """Set up a warehouse with rates, an inbox of three statements, and the schema."""
+    runner.invoke(
+        app,
+        ["load-rates", str(fixtures_dir / "ecb" / "ecb_exr_2026-11-02_2026-12-11.csv")],
+    )
+    inbox = Path("data/inbox/statements")
+    inbox.mkdir(parents=True)
+    for name in (
+        "camt053_statement.xml",
+        "camt053_usd_saturday.xml",
+        "camt053_eur_does_not_add_up.xml",
+    ):
+        shutil.copy(samples_dir / name, inbox / name)
+    Path("schemas/iso20022").mkdir(parents=True)
+    shutil.copy(iso20022_dir / "camt.053.001.08.xsd", "schemas/iso20022/")
+
+
+@pytest.mark.usefixtures("daily")
+def test_run_daily_loads_quarantines_then_loads_nothing_new() -> None:
+    first = runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
+    assert first.exit_code == ExitCode.QUARANTINED
+    assert logs(first.stderr)[-1] == logs(first.stderr)[-1] | {
+        "files": 3,
+        "entries_loaded": 7,
+        "already_loaded": 0,
+        "quarantined": 1,
+        "entries_written": 3,
+    }
+    reason = Path(
+        "data/quarantine/statements/camt053_eur_does_not_add_up.xml.reason.txt"
+    )
+    assert "but closing is 10159.75" in reason.read_text(encoding="utf-8")
+    second = runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
+    assert second.exit_code == ExitCode.OK
+    assert logs(second.stderr)[-1]["entries_loaded"] == 0
+    assert logs(second.stderr)[-1]["already_loaded"] == 2
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        assert connection.execute(
+            "SELECT status, rows_in, inserted FROM run_log"
+            " WHERE source = 'statements' ORDER BY started_at"
+        ).fetchall() == [("quarantined", 3, 7), ("succeeded", 2, 0)]
+
+
+def test_run_daily_refuses_a_bad_date() -> None:
+    result = runner.invoke(app, ["run-daily", "--date", "Saturday"])
+    assert result.exit_code == ExitCode.USAGE
+
+
+def test_run_daily_fails_cleanly_on_a_bad_database(tmp_path: Path) -> None:
+    Path("not-a-database").write_text("hello", encoding="utf-8")
+    result = runner.invoke(
+        app, ["run-daily", "--date", "2026-12-12", "--database", "not-a-database"]
+    )
+    assert result.exit_code == ExitCode.FAILED
