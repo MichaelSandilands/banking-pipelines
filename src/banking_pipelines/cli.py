@@ -36,6 +36,12 @@ from banking_pipelines.incremental import (
 )
 from banking_pipelines.logs import configure_logging, new_run_id
 from banking_pipelines.settings import Settings
+from banking_pipelines.statements import (
+    StatementRejected,
+    load_statement,
+    quarantine,
+    write_entries,
+)
 
 log = logging.getLogger(__name__)
 
@@ -318,3 +324,82 @@ def export_rates_command(
     if count == 0:
         log.warning("no rates for this day", extra={"date": day})
     log.info("run finished", extra={"rows": count, "path": str(path)})
+
+
+@app.command("run-daily")
+def run_daily(
+    day: Annotated[
+        str, typer.Option("--date", help="The business day, as YYYY-MM-DD.")
+    ],
+    inbox: Annotated[Path, typer.Option(help="Where statement files arrive.")] = Path(
+        "data/inbox/statements"
+    ),
+    outputs: Annotated[
+        Path, typer.Option(help="Where the day's Parquet output goes.")
+    ] = Path("data/outputs"),
+    xsd: Annotated[
+        Path, typer.Option(help="The camt.053 schema statements must follow.")
+    ] = Path("schemas/iso20022/camt.053.001.08.xsd"),
+    database: Annotated[
+        Path | None, typer.Option(help="The DuckDB file to load into. Beats .env.")
+    ] = None,
+    log_json: Annotated[
+        bool,
+        typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
+    ] = True,
+) -> None:
+    """Load new statements from the inbox, quarantine bad ones, and write the day's entries."""
+    run_id = new_run_id()
+    configure_logging(run_id, json_format=log_json)
+    log.info("run started", extra={"command": "run-daily", "date": day})
+    try:
+        when = date.fromisoformat(day)
+    except ValueError as error:
+        log.error("run failed", extra={"reason": str(error)})
+        raise typer.Exit(ExitCode.USAGE) from error
+    files = sorted(inbox.glob("*.xml"))
+    loaded, already, rejected = 0, 0, 0
+    try:
+        settings = Settings() if database is None else Settings(database=database)
+        settings.database.parent.mkdir(parents=True, exist_ok=True)
+        with duckdb.connect(settings.database) as connection:
+            start_run(connection, run_id, "statements", datetime.now(UTC))
+            for path in files:
+                try:
+                    count = load_statement(connection, path, xsd)
+                except StatementRejected as reason:
+                    quarantine(
+                        path, settings.quarantine_dir / "statements", str(reason)
+                    )
+                    log.warning(
+                        "statement quarantined",
+                        extra={"file": path.name, "reason": str(reason)},
+                    )
+                    rejected += 1
+                    continue
+                if count is None:
+                    already += 1
+                else:
+                    loaded += count
+            output = outputs / f"statement_entries_{when.isoformat()}.parquet"
+            written = write_entries(connection, when, output)
+            status = "quarantined" if rejected else "succeeded"
+            counts = {"inserted": loaded}
+            finish_run(
+                connection, run_id, datetime.now(UTC), status, counts, len(files)
+            )
+    except (OSError, ValidationError, duckdb.Error) as error:
+        log.error("run failed", extra={"reason": str(error).splitlines()[0]})
+        raise typer.Exit(ExitCode.FAILED) from error
+    log.info(
+        "run finished",
+        extra={
+            "files": len(files),
+            "entries_loaded": loaded,
+            "already_loaded": already,
+            "quarantined": rejected,
+            "entries_written": written,
+        },
+    )
+    if rejected:
+        raise typer.Exit(ExitCode.QUARANTINED)

@@ -2,33 +2,60 @@
 
 [![CI](https://github.com/MichaelSandilands/banking-pipelines/actions/workflows/ci.yml/badge.svg)](https://github.com/MichaelSandilands/banking-pipelines/actions/workflows/ci.yml)
 
-Python data pipelines of the kind a bank's data engineering team runs: typed, tested,
-linted and reviewed. Built lab by lab in Phase 2 of a data engineering curriculum.
+A daily "cash and counterparties" pipeline of the kind a bank's data engineering team runs:
+exchange rates, counterparty records, bank statements and payment events, each checked, loaded
+once, and recorded. Typed, tested to 100% coverage, linted, and run by Apache Airflow.
 
-## What it shows
+## What it does
 
-- A Python package in the `src/` layout, managed with uv and a lockfile
-- Tests with pytest, linting and formatting with ruff, type checks with mypy
-- Continuous integration on every pull request, with each action pinned to a full commit
-- A protected `main` branch: nothing merges without a green build
+| Step | Source | What happens |
+| :--- | :--- | :--- |
+| Rates | ECB Data Portal | Changes since the last run, with a look-back, merged idempotently; schema drift stops the run |
+| Counterparties | GLEIF API | Loaded incrementally with dlt; a changed type stops the load; checks after every load |
+| Statements | ISO 20022 camt.053 files | Validated against the XSD, control totals checked, converted to EUR at the day's rate (half to even), loaded once |
+| Payment events | Webhooks | Signed (Standard Webhooks), replays refused, each event recorded once and applied in order |
+| Outputs | DuckDB | Parquet files with explicit schemas; a run log with counts and status for every run |
 
-## How to run it
+Bad input is never dropped: it goes to `data/quarantine/` with its reason, and the run says so with
+exit code 3.
+
+## Run it in two minutes, offline
 
     uv sync --locked
-    uv run banking-pipelines
+    mkdir -p data/inbox/statements && cp tests/samples/camt053_*.xml data/inbox/statements/
+    uv run banking-pipelines load-rates tests/fixtures/ecb/ecb_exr_2026-11-02_2026-12-11.csv
+    uv run banking-pipelines run-daily --date 2026-12-12   # loads two statements, quarantines one
+    uv run banking-pipelines run-daily --date 2026-12-12   # loads nothing new
 
-## How to check it
+`uv run banking-pipelines --help` lists every command.
 
-    uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest
+## Scheduled
 
-CI runs the same four checks on every pull request.
+`dags/ecb_rates_daily.py` runs the daily steps at 16:30 Frankfurt time on working days, after the
+ECB publishes, with retries and one run at a time. Airflow is installed beside the project as a uv
+tool, so it never constrains the project's own dependencies.
+
+## How it is checked
+
+    uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest --cov
+
+CI runs the same checks on every pull request; `main` is protected. Tests run offline, on real
+responses saved in `tests/fixtures/` and invented samples in `tests/samples/`.
+
+## Design notes
+
+* Decimal money throughout; rounding half to even, only at the end.
+* Every load is idempotent: run it twice and nothing changes.
+* Configuration and secrets come from `.env`, never from code or the repository.
+* The plan behind the capstone is in [docs/capstone-plan.md](docs/capstone-plan.md).
 
 ## Layout
 
     src/banking_pipelines/   the package
-    tests/                   tests, run by pytest
+    tests/                   tests, fixtures and samples
+    dags/                    the Airflow DAG
+    schemas/iso20022/        official ISO 20022 schemas
     lab/                     the lab notebooks, each in three editor versions
-    .github/workflows/       the CI workflow
 
 ## Licence
 
