@@ -302,3 +302,33 @@ def test_send_webhooks_needs_a_secret(webhook_events: list[str]) -> None:
     result = runner.invoke(app, ["send-webhooks", webhook_events[0]])
     assert result.exit_code == ExitCode.FAILED
     assert logs(result.stderr)[-1]["reason"] == "set BANKING_WEBHOOK_SECRET in .env"
+
+
+def test_export_rates_writes_the_day_and_is_safe_to_repeat(rates_csv: Path) -> None:
+    runner.invoke(app, ["load-rates", str(rates_csv)])
+    first = runner.invoke(app, ["export-rates", "--date", "2026-12-11"])
+    second = runner.invoke(app, ["export-rates", "--date", "2026-12-11"])
+    assert first.exit_code == second.exit_code == ExitCode.OK
+    assert logs(second.stderr)[-1]["rows"] == 4
+    path = Path("data/exports/ecb_rates_2026-12-11.csv")
+    assert path.read_text(encoding="utf-8").splitlines()[0] == "currency,rate"
+
+
+def test_export_rates_warns_on_a_day_without_rates(rates_csv: Path) -> None:
+    runner.invoke(app, ["load-rates", str(rates_csv)])
+    result = runner.invoke(app, ["export-rates", "--date", "2026-12-13"])
+    assert result.exit_code == ExitCode.OK
+    assert [entry["message"] for entry in logs(result.stderr)][-2:] == [
+        "no rates for this day",
+        "run finished",
+    ]
+
+
+def test_export_rates_refuses_a_bad_date() -> None:
+    result = runner.invoke(app, ["export-rates", "--date", "13 December"])
+    assert result.exit_code == ExitCode.USAGE
+
+
+def test_export_rates_fails_without_a_warehouse() -> None:
+    result = runner.invoke(app, ["export-rates", "--date", "2026-12-11"])
+    assert result.exit_code == ExitCode.FAILED

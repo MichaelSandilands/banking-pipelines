@@ -2,7 +2,7 @@
 
 import csv
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import IntEnum
 from pathlib import Path
 from typing import Annotated
@@ -16,6 +16,7 @@ from banking_pipelines.contracts import validate_rows, write_quarantine
 from banking_pipelines.db import count_rates, create_tables, load_rates
 from banking_pipelines.delivery import send_event
 from banking_pipelines.ecb import read_ecb_rates
+from banking_pipelines.exports import export_rates
 from banking_pipelines.fetch import FetchError, make_session
 from banking_pipelines.gleif_dlt import (
     CONTRACT,
@@ -282,3 +283,38 @@ def send_webhooks(
             log.error("run failed", extra={"event": path.name, "reason": str(error)})
             raise typer.Exit(ExitCode.FAILED) from error
         typer.echo(f"{path.name}: {response.json()['outcome']}")
+
+
+@app.command("export-rates")
+def export_rates_command(
+    day: Annotated[
+        str, typer.Option("--date", help="The day to export, as YYYY-MM-DD.")
+    ],
+    database: Annotated[
+        Path | None, typer.Option(help="The DuckDB file to read. Beats .env.")
+    ] = None,
+    folder: Annotated[Path, typer.Option(help="Where export files go.")] = Path(
+        "data/exports"
+    ),
+    log_json: Annotated[
+        bool,
+        typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
+    ] = True,
+) -> None:
+    """Export one day's ECB rates to a CSV file, replacing any earlier export of that day."""
+    configure_logging(new_run_id(), json_format=log_json)
+    log.info("run started", extra={"command": "export-rates", "date": day})
+    try:
+        when = date.fromisoformat(day)
+    except ValueError as error:
+        log.error("run failed", extra={"reason": str(error)})
+        raise typer.Exit(ExitCode.USAGE) from error
+    try:
+        settings = Settings() if database is None else Settings(database=database)
+        path, count = export_rates(settings.database, folder, when)
+    except (OSError, ValidationError, duckdb.Error) as error:
+        log.error("run failed", extra={"reason": str(error).splitlines()[0]})
+        raise typer.Exit(ExitCode.FAILED) from error
+    if count == 0:
+        log.warning("no rates for this day", extra={"date": day})
+    log.info("run finished", extra={"rows": count, "path": str(path)})
