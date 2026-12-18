@@ -24,7 +24,13 @@ def empty_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """
     shutil.copytree(Path(".dlt"), tmp_path / ".dlt")
     monkeypatch.chdir(tmp_path)
-    for name in ("LANDING_DIR", "QUARANTINE_DIR", "GLEIF_BASE_URL", "API_TOKEN"):
+    for name in (
+        "LANDING_DIR",
+        "QUARANTINE_DIR",
+        "GLEIF_BASE_URL",
+        "API_TOKEN",
+        "WEBHOOK_SECRET",
+    ):
         monkeypatch.delenv(f"BANKING_{name}", raising=False)
 
 
@@ -248,3 +254,51 @@ def test_load_gleif_fails_when_the_checks_do(gleif_page: dict[str, Any]) -> None
     result = load_gleif(gleif_page)
     assert result.exit_code == ExitCode.FAILED
     assert logs(result.stderr)[-1]["problems"] == ["ids that are not the LEI: 1"]
+
+
+RECEIVER = "http://127.0.0.1:8015/webhooks/payments"
+
+
+@pytest.fixture
+def webhook_events(samples_dir: Path) -> list[str]:
+    """Return the sample event files, in order."""
+    return [str(path) for path in sorted((samples_dir / "webhooks").glob("*.json"))]
+
+
+def with_secret() -> None:
+    """Write a .env with a webhook secret into the test's folder."""
+    Path(".env").write_text(
+        "BANKING_WEBHOOK_SECRET=whsec_dGVzdHMgb25seTogbm90IGEgcmVhbCBzZWNyZXQ=\n",
+        encoding="utf-8",
+    )
+
+
+@responses.activate
+def test_send_webhooks_sends_each_event_in_order(webhook_events: list[str]) -> None:
+    with_secret()
+    responses.post(RECEIVER, json={"outcome": "accepted"})
+    result = runner.invoke(app, ["send-webhooks", *webhook_events[:2]])
+    assert result.exit_code == ExitCode.OK
+    assert result.stdout.splitlines() == [
+        "01-pay-1-accepted.json: accepted",
+        "02-pay-1-settled.json: accepted",
+    ]
+    ids = [call.request.headers["webhook-id"] for call in responses.calls]
+    assert ids == ["msg_01-pay-1-accepted", "msg_02-pay-1-settled"]
+
+
+@responses.activate
+def test_send_webhooks_fails_when_the_receiver_refuses(
+    webhook_events: list[str],
+) -> None:
+    with_secret()
+    responses.post(RECEIVER, status=401, json={"detail": "no signature matches"})
+    result = runner.invoke(app, ["send-webhooks", webhook_events[0]])
+    assert result.exit_code == ExitCode.FAILED
+    assert "401" in str(logs(result.stderr)[-1]["reason"])
+
+
+def test_send_webhooks_needs_a_secret(webhook_events: list[str]) -> None:
+    result = runner.invoke(app, ["send-webhooks", webhook_events[0]])
+    assert result.exit_code == ExitCode.FAILED
+    assert logs(result.stderr)[-1]["reason"] == "set BANKING_WEBHOOK_SECRET in .env"
