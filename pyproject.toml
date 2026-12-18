@@ -13,10 +13,11 @@ dependencies = [
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "requests>=2.34.2",
+    "typer>=0.29.4",
 ]
 
 [project.scripts]
-banking-pipelines = "banking_pipelines:main"
+banking-pipelines = "banking_pipelines.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
