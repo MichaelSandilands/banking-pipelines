@@ -139,7 +139,33 @@ def merge_rates(
     connection: duckdb.DuckDBPyConnection, changes: Sequence[RateChange]
 ) -> dict[str, int]:
     """Apply changes to ecb_rates in one MERGE; safe to repeat. Count what each row did."""
-    raise NotImplementedError
+    counts = {"inserted": 0, "updated": 0, "deleted": 0}
+    if not changes:
+        return counts
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE changes "
+        "(action VARCHAR, currency VARCHAR, rate_date DATE, rate DECIMAL(18, 6))"
+    )
+    connection.executemany(
+        "INSERT INTO changes VALUES (?, ?, ?, ?)",
+        [(c.action, c.rate.currency, c.rate.rate_date, c.rate.rate) for c in changes],
+    )
+    actions = connection.execute(
+        """
+        MERGE INTO ecb_rates AS target
+        USING changes AS change
+        ON target.currency = change.currency AND target.rate_date = change.rate_date
+        WHEN MATCHED AND change.action = 'Delete' THEN DELETE
+        WHEN MATCHED AND target.rate <> change.rate THEN UPDATE SET rate = change.rate
+        WHEN NOT MATCHED AND change.action = 'Replace' THEN
+            INSERT (currency, rate_date, rate) VALUES (change.currency, change.rate_date, change.rate)
+        RETURNING merge_action
+        """
+    ).fetchall()
+    names = {"INSERT": "inserted", "UPDATE": "updated", "DELETE": "deleted"}
+    for (action,) in actions:
+        counts[names[action]] += 1
+    return counts
 
 
 def start_run(

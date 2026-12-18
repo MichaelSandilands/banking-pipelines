@@ -1,23 +1,41 @@
 """Tests for banking_pipelines.incremental, on real ECB answers saved in tests/fixtures."""
 
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
+import duckdb
 import pytest
 
+from banking_pipelines.db import create_tables, rates_for
+from banking_pipelines.ecb import EcbRate
 from banking_pipelines.incremental import (
     ECB_COLUMNS,
+    RateChange,
     SchemaDriftError,
     change_window,
     check_columns,
     ecb_change_params,
     gleif_change_filters,
+    merge_rates,
     read_ecb_changes,
 )
 
 FULL = "ecb/ecb_exr_four_start_2026-12-01.csv"
 CHANGES = "ecb/ecb_exr_four_updated_after_week_ago.csv"
 NOON = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def connection() -> Iterator[duckdb.DuckDBPyConnection]:
+    with duckdb.connect() as connection:
+        create_tables(connection)
+        yield connection
+
+
+def usd(day: int, rate: str) -> RateChange:
+    return RateChange("Replace", EcbRate("USD", date(2026, 12, day), Decimal(rate)))
 
 
 # Windows
@@ -119,3 +137,47 @@ def test_read_ecb_changes_refuses_drifted_columns(
         SchemaDriftError, match=r"missing \['OBS_VALUE'\], unexpected \['VALUE'\]"
     ):
         read_ecb_changes(path)
+
+
+# MERGE
+
+
+def test_merge_inserts_new_rates(connection: duckdb.DuckDBPyConnection) -> None:
+    counts = merge_rates(connection, [usd(15, "1.0733"), usd(16, "1.0750")])
+    assert counts == {"inserted": 2, "updated": 0, "deleted": 0}
+
+
+def test_merge_twice_changes_nothing(connection: duckdb.DuckDBPyConnection) -> None:
+    merge_rates(connection, [usd(15, "1.0733")])
+    assert merge_rates(connection, [usd(15, "1.0733")]) == {
+        "inserted": 0,
+        "updated": 0,
+        "deleted": 0,
+    }
+
+
+def test_merge_corrects_a_revised_rate(connection: duckdb.DuckDBPyConnection) -> None:
+    merge_rates(connection, [usd(15, "1.0733")])
+    assert merge_rates(connection, [usd(15, "1.0735")])["updated"] == 1
+    assert rates_for(connection, "USD")[0].rate == Decimal("1.0735")
+
+
+def test_merge_deletes(connection: duckdb.DuckDBPyConnection) -> None:
+    merge_rates(connection, [usd(15, "1.0733"), usd(16, "1.0750")])
+    gone = RateChange("Delete", EcbRate("USD", date(2026, 12, 15), Decimal("1.0733")))
+    assert merge_rates(connection, [gone])["deleted"] == 1
+    assert [rate.rate_date.day for rate in rates_for(connection, "USD")] == [16]
+
+
+def test_merge_of_nothing(connection: duckdb.DuckDBPyConnection) -> None:
+    assert merge_rates(connection, []) == {"inserted": 0, "updated": 0, "deleted": 0}
+
+
+def test_full_then_changes_overlap_safely(
+    connection: duckdb.DuckDBPyConnection, fixtures_dir: Path
+) -> None:
+    assert (
+        merge_rates(connection, read_ecb_changes(fixtures_dir / FULL))["inserted"] == 48
+    )
+    after = merge_rates(connection, read_ecb_changes(fixtures_dir / CHANGES))
+    assert after == {"inserted": 0, "updated": 0, "deleted": 0}
