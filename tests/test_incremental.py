@@ -17,9 +17,12 @@ from banking_pipelines.incremental import (
     change_window,
     check_columns,
     ecb_change_params,
+    finish_run,
     gleif_change_filters,
+    last_watermark,
     merge_rates,
     read_ecb_changes,
+    start_run,
 )
 
 FULL = "ecb/ecb_exr_four_start_2026-12-01.csv"
@@ -181,3 +184,23 @@ def test_full_then_changes_overlap_safely(
     )
     after = merge_rates(connection, read_ecb_changes(fixtures_dir / CHANGES))
     assert after == {"inserted": 0, "updated": 0, "deleted": 0}
+
+
+# The run log
+
+
+def test_no_watermark_before_any_run(connection: duckdb.DuckDBPyConnection) -> None:
+    assert last_watermark(connection, "ecb_rates") is None
+
+
+def test_the_watermark_is_the_last_successful_start(
+    connection: duckdb.DuckDBPyConnection,
+) -> None:
+    start_run(connection, "run-1", "ecb_rates", NOON)
+    finish_run(connection, "run-1", NOON, "succeeded", {"inserted": 2}, 2)
+    later = NOON + timedelta(days=1)
+    start_run(connection, "run-2", "ecb_rates", later)
+    finish_run(connection, "run-2", later, "failed")
+    start_run(connection, "run-3", "gleif", later)
+    finish_run(connection, "run-3", later, "succeeded")
+    assert last_watermark(connection, "ecb_rates") == NOON

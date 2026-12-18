@@ -145,3 +145,47 @@ def test_the_database_option_beats_the_default(rates_csv: Path) -> None:
     runner.invoke(app, ["load-rates", str(rates_csv), "--database", "elsewhere.duckdb"])
     assert Path("elsewhere.duckdb").exists()
     assert not Path("data/warehouse.duckdb").exists()
+
+
+@pytest.fixture
+def ecb_full(fixtures_dir: Path) -> Path:
+    return fixtures_dir / "ecb" / "ecb_exr_four_start_2026-12-01.csv"
+
+
+def run_log() -> list[tuple[object, ...]]:
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        return connection.execute(
+            "SELECT status, rows_in, inserted, updated, deleted FROM run_log ORDER BY started_at"
+        ).fetchall()
+
+
+def test_apply_rate_changes_is_safe_to_repeat(ecb_full: Path) -> None:
+    first = runner.invoke(app, ["apply-rate-changes", str(ecb_full)])
+    second = runner.invoke(app, ["apply-rate-changes", str(ecb_full)])
+    assert (first.exit_code, second.exit_code) == (ExitCode.OK, ExitCode.OK)
+    assert logs(second.stderr)[-1]["inserted"] == 0
+    assert run_log() == [("succeeded", 48, 48, 0, 0), ("succeeded", 48, 0, 0, 0)]
+
+
+def test_apply_rate_changes_refuses_drift(ecb_full: Path) -> None:
+    drifted = Path("drifted.csv")
+    drifted.write_text(
+        ecb_full.read_text(encoding="utf-8").replace("OBS_VALUE,", "VALUE,", 1),
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["apply-rate-changes", str(drifted)])
+    assert result.exit_code == ExitCode.FAILED
+    assert "columns changed" in str(logs(result.stderr)[-1]["reason"])
+    assert run_log() == [("failed", None, None, None, None)]
+
+
+def test_a_failed_merge_changes_nothing(
+    ecb_full: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object) -> dict[str, int]:
+        raise duckdb.ConversionException("Conversion Error: broken on purpose")
+
+    monkeypatch.setattr("banking_pipelines.cli.merge_rates", broken)
+    result = runner.invoke(app, ["apply-rate-changes", str(ecb_full)])
+    assert result.exit_code == ExitCode.FAILED
+    assert run_log() == [("failed", None, None, None, None)]

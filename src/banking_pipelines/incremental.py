@@ -214,4 +214,9 @@ def last_watermark(
     connection: duckdb.DuckDBPyConnection, source: str
 ) -> datetime | None:
     """Return when the last successful run for source started, or None if there was none."""
-    raise NotImplementedError
+    connection.execute(RUN_LOG)
+    row = connection.execute(
+        "SELECT max(started_at) FROM run_log WHERE source = ? AND status = 'succeeded'",
+        [source],
+    ).fetchone()
+    return None if row is None else row[0]
