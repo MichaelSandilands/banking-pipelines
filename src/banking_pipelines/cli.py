@@ -1,10 +1,19 @@
 """The banking-pipelines command: one entry point for every pipeline step."""
 
+import csv
+import logging
 from enum import IntEnum
+from pathlib import Path
+from typing import Annotated
 
 import typer
+from pydantic import ValidationError
 
+from banking_pipelines.contracts import validate_rows, write_quarantine
+from banking_pipelines.logs import configure_logging, new_run_id
 from banking_pipelines.settings import Settings
+
+log = logging.getLogger(__name__)
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 
@@ -27,3 +36,51 @@ class ExitCode(IntEnum):
 def show_settings() -> None:
     """Print the settings a run would use, with secrets hidden."""
     typer.echo(Settings().model_dump_json(indent=2))
+
+
+@app.command()
+def check_payments(
+    payments: Annotated[
+        Path, typer.Argument(help="The treasury team's payments CSV file.")
+    ],
+    quarantine_dir: Annotated[
+        Path | None,
+        typer.Option(help="Where to put rows that break the contract. Beats .env."),
+    ] = None,
+    log_json: Annotated[
+        bool,
+        typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
+    ] = True,
+) -> None:
+    """Check a payments file against its contract, and quarantine the rows that break it."""
+    configure_logging(new_run_id(), json_format=log_json)
+    log.info(
+        "run started", extra={"command": "check-payments", "source": str(payments)}
+    )
+    try:
+        settings = (
+            Settings()
+            if quarantine_dir is None
+            else Settings(quarantine_dir=quarantine_dir)
+        )
+        with payments.open(encoding="utf-8", newline="") as file:
+            rows = list(csv.DictReader(file))
+    except (OSError, ValidationError) as error:
+        log.error("run failed", extra={"reason": str(error).splitlines()[0]})
+        raise typer.Exit(ExitCode.FAILED) from error
+
+    valid, quarantined = validate_rows(rows)
+    settings.quarantine_dir.mkdir(parents=True, exist_ok=True)
+    target = settings.quarantine_dir / f"{payments.stem}.quarantine.jsonl"
+    write_quarantine(target, quarantined)
+    log.info(
+        "run finished",
+        extra={
+            "rows": len(rows),
+            "valid": len(valid),
+            "quarantined": len(quarantined),
+            "quarantine_file": str(target),
+        },
+    )
+    if quarantined:
+        raise typer.Exit(ExitCode.QUARANTINED)
