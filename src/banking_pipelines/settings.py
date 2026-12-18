@@ -19,5 +19,6 @@ class Settings(BaseSettings):
 
     landing_dir: Path = Path("data/landing")
     quarantine_dir: Path = Path("data/quarantine")
+    database: Path = Path("data/warehouse.duckdb")
     gleif_base_url: str = "https://api.gleif.org/api/v1"
     api_token: SecretStr | None = None

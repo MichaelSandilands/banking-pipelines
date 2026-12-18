@@ -6,10 +6,13 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Annotated
 
+import duckdb
 import typer
 from pydantic import ValidationError
 
 from banking_pipelines.contracts import validate_rows, write_quarantine
+from banking_pipelines.db import count_rates, create_tables, load_rates
+from banking_pipelines.ecb import read_ecb_rates
 from banking_pipelines.logs import configure_logging, new_run_id
 from banking_pipelines.settings import Settings
 
@@ -84,3 +87,33 @@ def check_payments(
     )
     if quarantined:
         raise typer.Exit(ExitCode.QUARANTINED)
+
+
+@app.command("load-rates")
+def load_rates_command(
+    rates_file: Annotated[
+        Path, typer.Argument(help="An ECB Data Portal CSV file of rates.")
+    ],
+    database: Annotated[
+        Path | None, typer.Option(help="The DuckDB file to load into. Beats .env.")
+    ] = None,
+    log_json: Annotated[
+        bool,
+        typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
+    ] = True,
+) -> None:
+    """Load ECB exchange rates into the database: all of them, or none."""
+    configure_logging(new_run_id(), json_format=log_json)
+    log.info("run started", extra={"command": "load-rates", "source": str(rates_file)})
+    try:
+        settings = Settings() if database is None else Settings(database=database)
+        rates = read_ecb_rates(rates_file)
+        settings.database.parent.mkdir(parents=True, exist_ok=True)
+        with duckdb.connect(settings.database) as connection:
+            create_tables(connection)
+            loaded = load_rates(connection, rates)
+            total = count_rates(connection)
+    except (OSError, ValidationError, duckdb.Error) as error:
+        log.error("run failed", extra={"reason": str(error).splitlines()[0]})
+        raise typer.Exit(ExitCode.FAILED) from error
+    log.info("run finished", extra={"loaded": loaded, "total": total})

@@ -4,6 +4,7 @@ import json
 import shutil
 from pathlib import Path
 
+import duckdb
 import pytest
 from typer.testing import CliRunner
 
@@ -116,3 +117,31 @@ def test_an_unknown_option_is_a_usage_error(payments: Path) -> None:
     result = runner.invoke(app, ["check-payments", str(payments), "--colour", "red"])
     assert result.exit_code == ExitCode.USAGE
     assert "No such option" in result.output
+
+
+@pytest.fixture
+def rates_csv(fixtures_dir: Path) -> Path:
+    return fixtures_dir / "ecb" / "ecb_exr_2026-11-02_2026-12-11.csv"
+
+
+def test_load_rates_fills_the_database(rates_csv: Path) -> None:
+    result = runner.invoke(app, ["load-rates", str(rates_csv)])
+    assert result.exit_code == ExitCode.OK
+    assert logs(result.stderr)[-1]["loaded"] == 120
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        assert connection.execute("SELECT count(*) FROM ecb_rates").fetchone() == (120,)
+
+
+def test_load_rates_twice_fails_and_changes_nothing(rates_csv: Path) -> None:
+    runner.invoke(app, ["load-rates", str(rates_csv)])
+    result = runner.invoke(app, ["load-rates", str(rates_csv)])
+    assert result.exit_code == ExitCode.FAILED
+    assert "violates primary key constraint" in str(logs(result.stderr)[-1]["reason"])
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        assert connection.execute("SELECT count(*) FROM ecb_rates").fetchone() == (120,)
+
+
+def test_the_database_option_beats_the_default(rates_csv: Path) -> None:
+    runner.invoke(app, ["load-rates", str(rates_csv), "--database", "elsewhere.duckdb"])
+    assert Path("elsewhere.duckdb").exists()
+    assert not Path("data/warehouse.duckdb").exists()
