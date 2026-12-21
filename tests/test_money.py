@@ -1,10 +1,12 @@
 """Tests for banking_pipelines.money."""
 
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from banking_pipelines import money
+from banking_pipelines.ecb import read_ecb_daily_xml
 
 
 @pytest.mark.parametrize(
@@ -66,3 +68,20 @@ def test_to_minor_units(amount: str, currency: str, expected: int) -> None:
 
 def test_to_minor_units_gives_an_int() -> None:
     assert type(money.to_minor_units(Decimal("12.34"), "EUR")) is int
+
+
+def test_every_currency_the_ecb_publishes_has_its_minor_unit(
+    fixtures_dir: Path,
+) -> None:
+    published = read_ecb_daily_xml(fixtures_dir / "ecb" / "ecb_eurofxref-daily.xml")
+    assert {rate.currency for rate in published} | {"EUR"} <= money.MINOR_UNITS.keys()
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency", "expected"),
+    [("1234.5", "ISK", "1234"), ("1235.5", "KRW", "1236"), ("99.995", "HUF", "100.00")],
+)
+def test_round_money_for_other_ecb_currencies(
+    amount: str, currency: str, expected: str
+) -> None:
+    assert str(money.round_money(Decimal(amount), currency)) == expected

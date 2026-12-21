@@ -2,8 +2,43 @@
 
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 
-# Decimal places of each currency's minor unit, from ISO 4217 (EUR has cents: 2).
-MINOR_UNITS = {"CHF": 2, "EUR": 2, "GBP": 2, "JPY": 0, "KWD": 3, "USD": 2}
+# Decimal places of each currency's minor unit (EUR has cents: 2), for the euro and every
+# currency the ECB publishes a reference rate for (tests/fixtures/ecb/ecb_eurofxref-daily.xml),
+# plus KWD. Source: ISO 4217 List One, published 2026-09-17 by SIX, the maintenance agency:
+# https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml
+MINOR_UNITS = {
+    "AUD": 2,
+    "BRL": 2,
+    "CAD": 2,
+    "CHF": 2,
+    "CNY": 2,
+    "CZK": 2,
+    "DKK": 2,
+    "EUR": 2,
+    "GBP": 2,
+    "HKD": 2,
+    "HUF": 2,
+    "IDR": 2,
+    "ILS": 2,
+    "INR": 2,
+    "ISK": 0,
+    "JPY": 0,
+    "KRW": 0,
+    "KWD": 3,
+    "MXN": 2,
+    "MYR": 2,
+    "NOK": 2,
+    "NZD": 2,
+    "PHP": 2,
+    "PLN": 2,
+    "RON": 2,
+    "SEK": 2,
+    "SGD": 2,
+    "THB": 2,
+    "TRY": 2,
+    "USD": 2,
+    "ZAR": 2,
+}
 
 
 def parse_amount(text: str) -> Decimal:
