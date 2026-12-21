@@ -1,7 +1,8 @@
 """Incremental loads: watermarks, change windows, schema drift and an idempotent MERGE."""
 
 import csv
-from collections.abc import Collection, Sequence
+from collections import Counter
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import duckdb
 
 from banking_pipelines.ecb import EcbRate
+from banking_pipelines.landing import LandedFile
 from banking_pipelines.money import parse_amount
 
 ECB_COLUMNS = (
@@ -61,6 +63,21 @@ CREATE TABLE IF NOT EXISTS run_log (
     deleted INTEGER
 )
 """
+# Added in 0.4.0. Only extract runs set it: when their request was sent.
+RUN_LOG_WATERMARK = "ALTER TABLE run_log ADD COLUMN IF NOT EXISTS watermark TIMESTAMPTZ"
+
+PROCESSED_FILES = """
+CREATE TABLE IF NOT EXISTS processed_files (
+    file VARCHAR PRIMARY KEY,
+    source VARCHAR NOT NULL,
+    sha256 VARCHAR NOT NULL,
+    run_id VARCHAR NOT NULL,
+    processed_at TIMESTAMPTZ NOT NULL,
+    status VARCHAR NOT NULL,
+    changes INTEGER,
+    reason VARCHAR
+)
+"""
 
 
 class SchemaDriftError(ValueError):
@@ -109,6 +126,16 @@ def read_ecb_changes(path: Path) -> list[RateChange]:
             )
             changes.append(RateChange(action, rate))
     return changes
+
+
+def duplicate_keys(changes: Iterable[RateChange]) -> list[tuple[str, date]]:
+    """Return each (currency, date) that more than one change is for, sorted.
+
+    MERGE silently applies only the first of two source rows with the same key, so a
+    file with any of these must be refused, not merged.
+    """
+    counts = Counter((c.rate.currency, c.rate.rate_date) for c in changes)
+    return sorted(key for key, count in counts.items() if count > 1)
 
 
 def change_window(
@@ -168,6 +195,12 @@ def merge_rates(
     return counts
 
 
+def create_run_log(connection: duckdb.DuckDBPyConnection) -> None:
+    """Create run_log if it isn't there, and add any column an older version lacked."""
+    connection.execute(RUN_LOG)
+    connection.execute(RUN_LOG_WATERMARK)
+
+
 def start_run(
     connection: duckdb.DuckDBPyConnection,
     run_id: str,
@@ -175,7 +208,7 @@ def start_run(
     started_at: datetime,
 ) -> None:
     """Record that a run has started."""
-    connection.execute(RUN_LOG)
+    create_run_log(connection)
     connection.execute(
         "INSERT INTO run_log (run_id, source, started_at, status) VALUES (?, ?, ?, 'running')",
         [run_id, source, started_at],
@@ -189,13 +222,19 @@ def finish_run(
     status: str,
     counts: dict[str, int] | None = None,
     rows_in: int | None = None,
+    watermark: datetime | None = None,
 ) -> None:
-    """Record how a run ended, with its counts."""
+    """Record how a run ended, with its counts.
+
+    Only an extract run passes watermark: the moment its request was sent. The next
+    extract asks for changes since then, less a look-back.
+    """
     counts = counts or {}
     connection.execute(
         """
         UPDATE run_log
-        SET finished_at = ?, status = ?, rows_in = ?, inserted = ?, updated = ?, deleted = ?
+        SET finished_at = ?, status = ?, rows_in = ?, inserted = ?, updated = ?,
+            deleted = ?, watermark = ?
         WHERE run_id = ?
         """,
         [
@@ -205,6 +244,7 @@ def finish_run(
             counts.get("inserted"),
             counts.get("updated"),
             counts.get("deleted"),
+            watermark,
             run_id,
         ],
     )
@@ -213,10 +253,56 @@ def finish_run(
 def last_watermark(
     connection: duckdb.DuckDBPyConnection, source: str
 ) -> datetime | None:
-    """Return when the last successful run for source started, or None if there was none."""
-    connection.execute(RUN_LOG)
+    """Return when the last successful extract for source sent its request, if any.
+
+    Runs that only apply what was extracted record no watermark, so applying an old
+    file can never move it.
+    """
+    create_run_log(connection)
     row = connection.execute(
-        "SELECT max(started_at) FROM run_log WHERE source = ? AND status = 'succeeded'",
+        "SELECT max(watermark) FROM run_log WHERE source = ? AND status = 'succeeded'",
         [source],
     ).fetchone()
     return None if row is None else row[0]
+
+
+def unprocessed(
+    connection: duckdb.DuckDBPyConnection, landed: Iterable[LandedFile]
+) -> list[LandedFile]:
+    """Return the landed files not yet applied or quarantined, in the order given."""
+    connection.execute(PROCESSED_FILES)
+    done = {
+        file
+        for (file,) in connection.execute("SELECT file FROM processed_files").fetchall()
+    }
+    return [file for file in landed if file.file not in done]
+
+
+def record_processed(
+    connection: duckdb.DuckDBPyConnection,
+    landed: LandedFile,
+    run_id: str,
+    processed_at: datetime,
+    status: str,
+    changes: int | None = None,
+    reason: str | None = None,
+) -> None:
+    """Record that a landed file was applied or quarantined, so it is never done twice.
+
+    The file is the key, not its checksum: two extracts can return the same bytes,
+    such as a revision and its reversal, and each must still be applied.
+    """
+    connection.execute(PROCESSED_FILES)
+    connection.execute(
+        "INSERT INTO processed_files VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            landed.file,
+            landed.source,
+            landed.sha256,
+            run_id,
+            processed_at,
+            status,
+            changes,
+            reason,
+        ],
+    )
