@@ -1,7 +1,7 @@
 """Tests for banking_pipelines.incremental, on real ECB answers saved in tests/fixtures."""
 
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -71,6 +71,13 @@ def test_ecb_change_params_for_changes() -> None:
         "updatedAfter": "2026-12-17T12:00:00+00:00",
         "format": "csvdata",
     }
+
+
+def test_ecb_change_params_ask_in_utc() -> None:
+    summer = datetime(2026, 7, 1, 14, 0, tzinfo=timezone(timedelta(hours=2)))
+    assert ecb_change_params(summer, date(2026, 1, 1))["updatedAfter"] == (
+        "2026-07-01T12:00:00+00:00"
+    )
 
 
 def test_gleif_change_filters() -> None:

@@ -1,8 +1,17 @@
 """Fixtures shared by every test file."""
 
+import os
 from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def no_banking_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide every BANKING_ environment variable, so no test reads the real settings."""
+    for name in os.environ:
+        if name.startswith("BANKING_"):
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture

@@ -18,20 +18,12 @@ runner = CliRunner()
 
 @pytest.fixture(autouse=True)
 def empty_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run each test in an empty folder, with no BANKING_ environment variables.
+    """Run each test in an empty folder (conftest hides BANKING_ variables).
 
     The folder gets a copy of the project's .dlt settings, so dlt behaves as it does here.
     """
     shutil.copytree(Path(".dlt"), tmp_path / ".dlt")
     monkeypatch.chdir(tmp_path)
-    for name in (
-        "LANDING_DIR",
-        "QUARANTINE_DIR",
-        "GLEIF_BASE_URL",
-        "API_TOKEN",
-        "WEBHOOK_SECRET",
-    ):
-        monkeypatch.delenv(f"BANKING_{name}", raising=False)
 
 
 @pytest.fixture

@@ -2,12 +2,13 @@
 
 import csv
 import logging
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from enum import IntEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import duckdb
+import requests
 import typer
 from dlt.pipeline.exceptions import PipelineStepFailed
 from pydantic import ValidationError
@@ -16,6 +17,7 @@ from banking_pipelines.contracts import validate_rows, write_quarantine
 from banking_pipelines.db import count_rates, create_tables, load_rates
 from banking_pipelines.delivery import send_event
 from banking_pipelines.ecb import read_ecb_rates
+from banking_pipelines.ecb_extract import EXTRACT_RUNS, ExtractError, extract_ecb
 from banking_pipelines.exports import export_rates
 from banking_pipelines.fetch import FetchError, make_session
 from banking_pipelines.gleif_dlt import (
@@ -29,7 +31,9 @@ from banking_pipelines.gleif_dlt import (
 )
 from banking_pipelines.incremental import (
     SchemaDriftError,
+    change_window,
     finish_run,
+    last_watermark,
     merge_rates,
     read_ecb_changes,
     start_run,
@@ -60,6 +64,33 @@ class ExitCode(IntEnum):
     FAILED = 1  # the run could not finish: nothing it wrote can be trusted
     USAGE = 2  # wrong options or arguments: typer uses 2
     QUARANTINED = 3  # the run finished, but set rows aside for a person to check
+
+
+def _settings(**overrides: Any) -> Settings:
+    """Return the settings from .env, with each option that was given winning."""
+    return Settings(
+        **{name: value for name, value in overrides.items() if value is not None}
+    )
+
+
+def _failed(error: BaseException) -> typer.Exit:
+    """Log why a run failed, and return the exit to raise."""
+    log.error("run failed", extra={"reason": str(error).splitlines()[0]})
+    return typer.Exit(ExitCode.FAILED)
+
+
+def _moment(text: str) -> datetime:
+    """Read an ISO 8601 moment, which must have a time zone."""
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        raise ValueError(f"{text!r} has no time zone, such as +00:00")
+    return moment
+
+
+def _finish(settings: Settings, run_id: str, status: str, **details: Any) -> None:
+    """Record how a run ended, in a connection of its own."""
+    with duckdb.connect(settings.database) as connection:
+        finish_run(connection, run_id, datetime.now(UTC), status, **details)
 
 
 @app.command()
@@ -144,6 +175,68 @@ def load_rates_command(
         log.error("run failed", extra={"reason": str(error).splitlines()[0]})
         raise typer.Exit(ExitCode.FAILED) from error
     log.info("run finished", extra={"loaded": loaded, "total": total})
+
+
+@app.command("extract-ecb")
+def extract_ecb_command(
+    since: Annotated[
+        str | None,
+        typer.Option(
+            help="Ask for changes after this moment, such as 2026-12-14T16:00:00+01:00,"
+            " instead of after the last extract less the look-back."
+        ),
+    ] = None,
+    database: Annotated[
+        Path | None, typer.Option(help="The DuckDB file with the run log. Beats .env.")
+    ] = None,
+    log_json: Annotated[
+        bool,
+        typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
+    ] = True,
+) -> None:
+    """Ask the ECB for rate changes since the last extract, and land its answer."""
+    run_id = new_run_id()
+    configure_logging(run_id, json_format=log_json)
+    log.info("run started", extra={"command": "extract-ecb"})
+    try:
+        after = None if since is None else _moment(since)
+    except ValueError as error:
+        log.error("run failed", extra={"reason": str(error)})
+        raise typer.Exit(ExitCode.USAGE) from error
+    try:
+        settings = _settings(database=database)
+        settings.database.parent.mkdir(parents=True, exist_ok=True)
+        with duckdb.connect(settings.database) as connection:
+            start_run(connection, run_id, EXTRACT_RUNS, datetime.now(UTC))
+            watermark = last_watermark(connection, EXTRACT_RUNS)
+    except (OSError, ValidationError, duckdb.Error) as error:
+        raise _failed(error) from error
+    # The database is closed while the ECB answers, which can take minutes.
+    window = after or change_window(
+        watermark, timedelta(days=settings.ecb_look_back_days)
+    )
+    try:
+        extract = extract_ecb(make_session(), settings, run_id, window)
+    except (FetchError, ExtractError, requests.RequestException, OSError) as error:
+        _finish(settings, run_id, "failed")
+        raise _failed(error) from error
+    _finish(
+        settings,
+        run_id,
+        "succeeded",
+        rows_in=extract.rows,
+        watermark=extract.requested_at,
+    )
+    log.info(
+        "run finished",
+        extra={
+            "since": None if window is None else window.isoformat(),
+            "http_status": extract.landed.http_status,
+            "rows": extract.rows,
+            "file": extract.landed.file,
+            "watermark": extract.requested_at.isoformat(),
+        },
+    )
 
 
 @app.command("apply-rate-changes")

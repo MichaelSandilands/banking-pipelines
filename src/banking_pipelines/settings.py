@@ -1,8 +1,9 @@
 """Settings: configuration read from a .env file, with defaults, and secrets kept secret."""
 
+from datetime import date
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,3 +24,17 @@ class Settings(BaseSettings):
     gleif_base_url: str = "https://api.gleif.org/api/v1"
     api_token: SecretStr | None = None
     webhook_secret: SecretStr | None = None
+
+    # HTTP
+    max_retry_after: float = Field(default=300.0, gt=0)  # seconds; longer fails the run
+
+    # ECB Data Portal: euro reference rates
+    ecb_base_url: str = "https://data-api.ecb.europa.eu/service"
+    ecb_series: str = (
+        "D.USD+GBP+JPY+CHF.EUR.SP00.A"  # EXR series key; D..EUR.SP00.A is all
+    )
+    ecb_start_date: date = date(
+        2026, 11, 2
+    )  # the first extract asks for rates from here
+    ecb_look_back_days: int = Field(default=3, ge=0)  # the ECB revises rarely, and late
+    ecb_read_timeout: float = Field(default=300.0, gt=0)  # a week of changes took 127 s

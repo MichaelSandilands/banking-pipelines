@@ -4,7 +4,7 @@ import csv
 from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -154,7 +154,8 @@ def ecb_change_params(since: datetime | None, first_day: date) -> dict[str, str]
     """Return the ECB query: changes since a moment, or every rate from first_day."""
     if since is None:
         return {"startPeriod": first_day.isoformat(), "format": "csvdata"}
-    return {"updatedAfter": since.isoformat(timespec="seconds"), "format": "csvdata"}
+    moment = since.astimezone(UTC)  # DuckDB returns local times; ask in UTC
+    return {"updatedAfter": moment.isoformat(timespec="seconds"), "format": "csvdata"}
 
 
 def gleif_change_filters(since: date) -> dict[str, str]:
