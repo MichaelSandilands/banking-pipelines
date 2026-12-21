@@ -57,6 +57,9 @@ def test_ecb_defaults() -> None:
         "BANKING_ECB_READ_TIMEOUT=0",
         "BANKING_MAX_RETRY_AFTER=-5",
         "BANKING_ECB_START_DATE=1 November",
+        "BANKING_GLEIF_PAGE_SIZE=201",
+        "BANKING_GLEIF_PAGE_SIZE=0",
+        "BANKING_GLEIF_COUNTRY=Ireland",
     ],
 )
 def test_impossible_values_are_refused(line: str) -> None:

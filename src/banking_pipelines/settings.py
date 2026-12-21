@@ -42,3 +42,9 @@ class Settings(BaseSettings):
     )  # the first extract asks for rates from here
     ecb_look_back_days: int = Field(default=3, ge=0)  # the ECB revises rarely, and late
     ecb_read_timeout: float = Field(default=300.0, gt=0)  # a week of changes took 127 s
+
+    # GLEIF: LEI records of one country, by the day they were last updated
+    gleif_country: str = Field(default="IE", pattern=r"^[A-Z]{2}$")
+    gleif_start_date: date = date(2026, 12, 1)  # the first extract asks from here
+    gleif_look_back_days: int = Field(default=1, ge=0)  # GLEIF filters by whole days
+    gleif_page_size: int = Field(default=200, ge=1, le=200)  # GLEIF allows 1 to 200
