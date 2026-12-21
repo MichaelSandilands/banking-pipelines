@@ -15,6 +15,7 @@ from banking_pipelines.iso20022 import (
     build_credit_transfer,
     read_balances,
     read_entries,
+    read_statements,
 )
 from banking_pipelines.xml_safe import parse_xml, xsd_errors
 
@@ -92,6 +93,76 @@ def test_read_entries_names_what_is_missing(
     broken = parse_xml(text.replace(remove, "").encode("utf-8"))
     with pytest.raises(ValueError, match=message):
         read_entries(broken)
+
+
+# Messages with more than one statement
+
+
+def two_statements(samples_dir: Path) -> bytes:
+    """Return the EUR sample with the USD sample's statement added: two accounts."""
+    eur = (samples_dir / "camt053_statement.xml").read_text(encoding="utf-8")
+    usd = (samples_dir / "camt053_usd_saturday.xml").read_text(encoding="utf-8")
+    usd_stmt = usd[usd.index("    <Stmt>") : usd.index("</Stmt>") + len("</Stmt>")]
+    at = eur.index("</Stmt>") + len("</Stmt>")
+    return (eur[:at] + "\n" + usd_stmt + eur[at:]).encode("utf-8")
+
+
+def test_two_statements_meet_the_schema(samples_dir: Path, iso20022_dir: Path) -> None:
+    root = parse_xml(two_statements(samples_dir))
+    assert xsd_errors(root, iso20022_dir / "camt.053.001.08.xsd") == []
+
+
+def test_each_statement_is_read_on_its_own(samples_dir: Path) -> None:
+    eur, usd = read_statements(parse_xml(two_statements(samples_dir)))
+    assert (eur.statement_id, eur.iban) == (
+        "LABB-20261211-12345678",
+        "IE04LABB99010012345678",
+    )
+    assert (usd.statement_id, usd.iban) == (
+        "LABB-20261212-55555555",
+        "IE49LABB99010055555555",
+    )
+    assert eur.balances == {"OPBD": Decimal("12500.00"), "CLBD": Decimal("10159.74")}
+    assert usd.balances["CLBD"] == Decimal("6522.99")
+    assert (len(eur.entries), len(usd.entries)) == (4, 3)
+    assert {entry.currency for entry in usd.entries} == {"USD"}
+
+
+def test_a_statement_has_the_same_checksum_in_any_message(samples_dir: Path) -> None:
+    alone = read_statements(
+        parse_xml((samples_dir / "camt053_usd_saturday.xml").read_bytes())
+    )
+    _, together = read_statements(parse_xml(two_statements(samples_dir)))
+    assert alone[0].sha256 == together.sha256
+    first, _ = read_statements(parse_xml(two_statements(samples_dir)))
+    assert first.sha256 != together.sha256
+
+
+def test_balances_of_a_message_with_two_statements_are_refused(
+    samples_dir: Path,
+) -> None:
+    root = parse_xml(two_statements(samples_dir))
+    with pytest.raises(ValueError, match="the message has 2 statements"):
+        read_balances(root)
+    with pytest.raises(ValueError, match="use read_statements"):
+        read_entries(root)
+
+
+def test_a_balance_code_twice_is_refused(samples_dir: Path) -> None:
+    text = (samples_dir / "camt053_statement.xml").read_text(encoding="utf-8")
+    twice = text.replace("<Cd>OPBD</Cd>", "<Cd>CLBD</Cd>")
+    with pytest.raises(ValueError, match="more than one CLBD balance"):
+        read_balances(parse_xml(twice.encode("utf-8")))
+
+
+def test_other_balance_codes_may_repeat(samples_dir: Path) -> None:
+    text = (samples_dir / "camt053_statement.xml").read_text(encoding="utf-8")
+    interim = text.replace("<Cd>OPBD</Cd>", "<Cd>ITBD</Cd>").replace(
+        "<Cd>CLBD</Cd>", "<Cd>ITBD</Cd>"
+    )
+    assert read_balances(parse_xml(interim.encode("utf-8"))) == {
+        "ITBD": Decimal("10159.74")
+    }
 
 
 # Payment instructions (pain.001)

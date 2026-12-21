@@ -115,7 +115,23 @@ def test_totals_that_do_not_add_up_say_by_how_much() -> None:
 
 
 def test_totals_need_both_balances() -> None:
-    assert check_totals({}, []) == ["no OPBD balance", "no CLBD balance"]
+    assert check_totals({}, []) == ["no OPBD or PRCD balance", "no CLBD balance"]
+    assert check_totals({"OPBD": Decimal(1)}, []) == ["no CLBD balance"]
+    assert check_totals({"CLBD": Decimal(1)}, []) == ["no OPBD or PRCD balance"]
+
+
+def test_prcd_opens_when_there_is_no_opbd() -> None:
+    balances = {"PRCD": Decimal("100.00"), "CLBD": Decimal("70.50")}
+    assert check_totals(balances, [entry("20.50"), entry("-50.00")]) == []
+
+
+def test_opbd_beats_prcd() -> None:
+    balances = {
+        "PRCD": Decimal("90.00"),
+        "OPBD": Decimal("100.00"),
+        "CLBD": Decimal("70.50"),
+    }
+    assert check_totals(balances, [entry("20.50"), entry("-50.00")]) == []
 
 
 def test_a_statement_loads_once(

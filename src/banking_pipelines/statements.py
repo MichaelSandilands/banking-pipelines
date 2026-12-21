@@ -96,16 +96,23 @@ def to_eur(amount: Decimal, rate: Decimal) -> Decimal:
 
 
 def check_totals(balances: dict[str, Decimal], entries: list[Entry]) -> list[str]:
-    """Return why a statement doesn't add up: opening plus movements must equal closing."""
-    missing = [code for code in ("OPBD", "CLBD") if code not in balances]
-    if missing:
-        return [f"no {code} balance" for code in missing]
+    """Return why a statement doesn't add up: opening plus movements must equal closing.
+
+    The opening balance is OPBD, or PRCD (the previous statement's closing balance)
+    when there is no OPBD. The closing balance is CLBD.
+    """
+    opening = balances.get("OPBD", balances.get("PRCD"))
+    problems = [] if opening is not None else ["no OPBD or PRCD balance"]
+    if "CLBD" not in balances:
+        problems.append("no CLBD balance")
+    if opening is None or problems:
+        return problems
     moved = sum((entry.amount for entry in entries), Decimal(0))
-    expected = balances["OPBD"] + moved
+    expected = opening + moved
     if expected != balances["CLBD"]:
         return [
             (
-                f"opening {balances['OPBD']} plus movements {moved} is {expected},"
+                f"opening {opening} plus movements {moved} is {expected},"
                 f" but closing is {balances['CLBD']}"
             )
         ]
