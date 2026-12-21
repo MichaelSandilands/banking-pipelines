@@ -2,8 +2,10 @@
 
 import json
 import shutil
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import duckdb
 import pytest
@@ -207,51 +209,129 @@ GLEIF = "https://api.gleif.org/api/v1/lei-records"
 
 @pytest.fixture
 def gleif_page(fixtures_dir: Path) -> dict[str, Any]:
-    """Return a recorded GLEIF answer of 50 records, as the only page."""
+    """Return a recorded GLEIF answer of 50 records, as the only page of 50."""
     page: dict[str, Any] = json.loads(
         (fixtures_dir / "gleif" / "gleif_ie_general_page1.json").read_text(
             encoding="utf-8"
         )
     )
-    page["meta"]["pagination"]["lastPage"] = 1
+    page["meta"]["pagination"].update(lastPage=1, total=50)
     return page
 
 
-def load_gleif(page: dict[str, Any]) -> Result:
-    """Run load-gleif once, with GLEIF answering page."""
-    with responses.RequestsMock() as mock:
-        mock.get(GLEIF, json=page)
-        return runner.invoke(app, ["load-gleif", "--since", "2018-01-01"])
+def load_gleif(page: dict[str, Any], *options: str) -> tuple[Result, list[str]]:
+    """Run load-gleif once, with GLEIF answering page; return it and the filters sent."""
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        mock.get(GLEIF, json=page, content_type="application/vnd.api+json")
+        result = runner.invoke(app, ["load-gleif", *options])
+        filters = [
+            parse_qs(urlsplit(str(call.request.url)).query)[
+                "filter[registration.lastUpdateDate]"
+            ][0]
+            for call in mock.calls
+        ]
+    return result, filters
 
 
-def test_load_gleif_loads_then_loads_nothing_new(gleif_page: dict[str, Any]) -> None:
-    first = load_gleif(gleif_page)
-    second = load_gleif(gleif_page)
-    assert first.exit_code == second.exit_code == ExitCode.OK
-    assert logs(first.stderr)[-1]["loaded"] == 50
-    assert logs(second.stderr)[-1]["loaded"] == 0
+def gleif_runs() -> list[tuple[Any, ...]]:
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        return connection.execute(
+            "SELECT status, rows_in, watermark IS NOT NULL FROM run_log"
+            " WHERE source = 'gleif' ORDER BY started_at"
+        ).fetchall()
+
+
+def lei_count() -> int:
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM raw_gleif.lei_records"
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_load_gleif_lands_then_loads_and_overlaps_safely(
+    gleif_page: dict[str, Any],
+) -> None:
+    first, first_filters = load_gleif(gleif_page)
+    assert first.exit_code == ExitCode.OK
+    assert first_filters == [">=2026-12-01"]  # gleif_start_date
+    assert (
+        logs(first.stderr)[-1] | {"loaded": 50, "pages": 1, "total": 50}
+        == logs(first.stderr)[-1]
+    )
+    second, second_filters = load_gleif(gleif_page)
+    assert second.exit_code == ExitCode.OK
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        [(watermark,)] = connection.execute(
+            "SELECT min(watermark) FROM run_log WHERE source = 'gleif'"
+        ).fetchall()
+    since = (watermark - timedelta(days=1)).astimezone(UTC).date()
+    assert second_filters == [f">={since.isoformat()}"]
     assert logs(second.stderr)[-1]["new_columns"] == 0
+    assert lei_count() == 50
+    assert gleif_runs() == [("succeeded", 50, True), ("succeeded", 50, True)]
+    assert len(list(Path("data/landing/gleif").rglob("*.json"))) == 2
+
+
+def test_load_gleif_since_beats_the_watermark(gleif_page: dict[str, Any]) -> None:
+    _, filters = load_gleif(gleif_page, "--since", "2018-01-01")
+    assert filters == [">=2018-01-01"]
+
+
+def test_load_gleif_refuses_a_bad_day(gleif_page: dict[str, Any]) -> None:
+    result, filters = load_gleif(gleif_page, "--since", "December")
+    assert result.exit_code == ExitCode.USAGE
+    assert filters == []
 
 
 def test_load_gleif_stops_on_a_changed_type(gleif_page: dict[str, Any]) -> None:
     load_gleif(gleif_page)
-    registration = gleif_page["data"][0]["attributes"]["registration"]
-    registration.update(
-        lastUpdateDate="2026-12-17T09:00:00Z", nextRenewalDate="not known"
-    )
-    result = load_gleif(gleif_page)
+    gleif_page["meta"]["goldenCopy"]["publishDate"] = "not known"
+    result, _ = load_gleif(gleif_page)
     assert result.exit_code == ExitCode.FAILED
     failure = logs(result.stderr)[-1]
     assert failure["step"] == "normalize"
     assert "data_types` are frozen" in str(failure["reason"])
     assert not gleif_pipeline(Path("data/warehouse.duckdb")).has_pending_data
+    assert gleif_runs()[-1] == ("failed", None, False)
 
 
 def test_load_gleif_fails_when_the_checks_do(gleif_page: dict[str, Any]) -> None:
     gleif_page["data"][0]["id"] = "NOT-THE-LEI"
-    result = load_gleif(gleif_page)
+    result, _ = load_gleif(gleif_page)
     assert result.exit_code == ExitCode.FAILED
     assert logs(result.stderr)[-1]["problems"] == ["ids that are not the LEI: 1"]
+    assert gleif_runs() == [("failed", 50, False)]
+
+
+def test_load_gleif_fails_when_records_go_missing(gleif_page: dict[str, Any]) -> None:
+    gleif_page["data"] = gleif_page["data"][:49]
+    result, _ = load_gleif(gleif_page)
+    assert result.exit_code == ExitCode.FAILED
+    assert "received 49 distinct records of the 50" in str(
+        logs(result.stderr)[-1]["reason"]
+    )
+    assert gleif_runs() == [("failed", None, False)]
+
+
+def test_load_gleif_refuses_the_old_raw_layout(gleif_page: dict[str, Any]) -> None:
+    Path("data").mkdir()
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        connection.execute("CREATE SCHEMA raw_gleif")
+        connection.execute(
+            "CREATE TABLE raw_gleif.lei_records (id VARCHAR, attributes__lei VARCHAR)"
+        )
+    result, filters = load_gleif(gleif_page)
+    assert result.exit_code == ExitCode.FAILED
+    assert "has the 0.3.0 layout" in str(logs(result.stderr)[-1]["reason"])
+    assert filters == []
+
+
+def test_load_gleif_fails_cleanly_on_a_bad_database(gleif_page: dict[str, Any]) -> None:
+    Path("not-a-database").write_text("hello", encoding="utf-8")
+    result, _ = load_gleif(gleif_page, "--database", "not-a-database")
+    assert result.exit_code == ExitCode.FAILED
 
 
 RECEIVER = "http://127.0.0.1:8015/webhooks/payments"

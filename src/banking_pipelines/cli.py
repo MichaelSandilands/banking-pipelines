@@ -24,13 +24,17 @@ from banking_pipelines.exports import export_rates
 from banking_pipelines.fetch import FetchError, make_session
 from banking_pipelines.gleif_dlt import (
     CONTRACT,
+    TABLE,
     check_load,
     failure_reason,
     gleif_pipeline,
     gleif_source,
+    has_old_layout,
     loaded_rows,
     new_columns,
 )
+from banking_pipelines.gleif_extract import SOURCE as GLEIF
+from banking_pipelines.gleif_extract import ReconcileError, extract_gleif
 from banking_pipelines.incremental import (
     SchemaDriftError,
     change_window,
@@ -335,12 +339,16 @@ def apply_rate_changes(
 @app.command("load-gleif")
 def load_gleif(
     since: Annotated[
-        str,
-        typer.Option(help="First run only: load records updated on or after this day."),
-    ] = "2026-12-01",
+        str | None,
+        typer.Option(
+            help="Ask for records updated on or after this day, YYYY-MM-DD, instead of"
+            " from the last extract less the look-back."
+        ),
+    ] = None,
     country: Annotated[
-        str, typer.Option(help="The country of the legal address, such as IE.")
-    ] = "IE",
+        str | None,
+        typer.Option(help="The country of the legal address, such as IE. Beats .env."),
+    ] = None,
     base_url: Annotated[
         str | None, typer.Option(help="GLEIF's API, or a stand-in. Beats .env.")
     ] = None,
@@ -352,30 +360,79 @@ def load_gleif(
         typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
     ] = True,
 ) -> None:
-    """Load GLEIF records updated since the last run, with dlt, then check them."""
-    configure_logging(new_run_id(), json_format=log_json)
-    settings = Settings()
-    url = base_url or settings.gleif_base_url
-    target = database or settings.database
-    log.info("run started", extra={"command": "load-gleif", "source": url})
-    target.parent.mkdir(parents=True, exist_ok=True)
-    pipeline = gleif_pipeline(target)
+    """Land GLEIF records updated since the last extract, then load them raw with dlt."""
+    run_id = new_run_id()
+    configure_logging(run_id, json_format=log_json)
+    log.info("run started", extra={"command": "load-gleif"})
+    try:
+        first_day = None if since is None else date.fromisoformat(since)
+    except ValueError as error:
+        log.error("run failed", extra={"reason": str(error)})
+        raise typer.Exit(ExitCode.USAGE) from error
+    try:
+        settings = _settings(
+            database=database, gleif_base_url=base_url, gleif_country=country
+        )
+        settings.database.parent.mkdir(parents=True, exist_ok=True)
+        with duckdb.connect(settings.database) as connection:
+            start_run(connection, run_id, GLEIF, datetime.now(UTC))
+            watermark = last_watermark(connection, GLEIF)
+            old_layout = has_old_layout(connection)
+    except (OSError, ValidationError, duckdb.Error) as error:
+        raise _failed(error) from error
+    if old_layout:
+        _finish(settings, run_id, "failed")
+        raise _failed(
+            RuntimeError(
+                "raw_gleif.lei_records has the 0.3.0 layout: drop it once, as the"
+                " README says, and the next run reloads from gleif_start_date"
+            )
+        )
+    if first_day is None:
+        first_day = (
+            settings.gleif_start_date
+            if watermark is None
+            else (watermark - timedelta(days=settings.gleif_look_back_days))
+            .astimezone(UTC)
+            .date()
+        )
+    try:
+        extract = extract_gleif(make_session(), settings, run_id, first_day)
+    except (FetchError, ReconcileError, requests.RequestException, OSError) as error:
+        _finish(settings, run_id, "failed")
+        raise _failed(error) from error
+    pipeline = gleif_pipeline(settings.database)
     try:
         info = pipeline.run(
-            gleif_source(url, country, f"{since}T00:00:00Z"), schema_contract=CONTRACT
+            gleif_source(settings.landing_dir, extract.pages), schema_contract=CONTRACT
         )
     except PipelineStepFailed as error:
         pipeline.abort_packages()
+        _finish(settings, run_id, "failed")
         log.error(
             "run failed", extra={"step": error.step, "reason": failure_reason(error)}
         )
         raise typer.Exit(ExitCode.FAILED) from error
-    with duckdb.connect(target) as connection:
+    loaded = loaded_rows(pipeline, TABLE)
+    with duckdb.connect(settings.database) as connection:
         problems = check_load(connection)
+        finish_run(
+            connection,
+            run_id,
+            datetime.now(UTC),
+            "failed" if problems else "succeeded",
+            {"inserted": loaded},
+            extract.received,
+            watermark=None if problems else extract.requested_at,
+        )
     log.info(
         "run finished",
         extra={
-            "loaded": loaded_rows(pipeline, "lei_records"),
+            "since": first_day.isoformat(),
+            "pages": len(extract.pages),
+            "total": extract.total,
+            "received": extract.received,
+            "loaded": loaded,
             "new_columns": new_columns(info),
             "problems": problems,
         },
