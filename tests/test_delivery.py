@@ -76,6 +76,16 @@ def test_a_receiver_that_is_down_is_retried_then_given_up() -> None:
 
 
 @responses.activate
+def test_a_read_timeout_is_retried() -> None:
+    responses.post(URL, body=requests.ReadTimeout("read timed out"))
+    responses.post(URL, json={"outcome": "accepted"})
+    response, waits = send()
+    assert response.ok
+    assert len(waits) == 1
+    assert len(responses.calls) == 2
+
+
+@responses.activate
 def test_a_refusal_is_not_retried() -> None:
     responses.post(URL, status=401, json={"detail": "no signature matches"})
     with pytest.raises(FetchError, match="401"):
