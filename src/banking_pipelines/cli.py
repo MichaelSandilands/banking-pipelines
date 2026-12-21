@@ -36,17 +36,26 @@ from banking_pipelines.incremental import (
     change_window,
     finish_run,
     last_watermark,
+    record_processed,
     start_run,
+    unprocessed,
 )
-from banking_pipelines.landing import LandingError, land_bytes
+from banking_pipelines.landing import (
+    LandingError,
+    land_bytes,
+    landed_files,
+    quarantine_landed,
+)
 from banking_pipelines.logs import configure_logging, new_run_id
 from banking_pipelines.settings import Settings
+from banking_pipelines.statements import SOURCE as STATEMENTS
 from banking_pipelines.statements import (
     StatementRejected,
-    load_statement,
-    quarantine,
+    archive_inbox,
+    load_landed,
     write_entries,
 )
+from banking_pipelines.statements import create_tables as create_statement_tables
 
 log = logging.getLogger(__name__)
 
@@ -421,9 +430,9 @@ def export_rates_command(
     database: Annotated[
         Path | None, typer.Option(help="The DuckDB file to read. Beats .env.")
     ] = None,
-    folder: Annotated[Path, typer.Option(help="Where export files go.")] = Path(
-        "data/exports"
-    ),
+    folder: Annotated[
+        Path | None, typer.Option(help="Where export files go. Beats .env.")
+    ] = None,
     log_json: Annotated[
         bool,
         typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
@@ -438,8 +447,8 @@ def export_rates_command(
         log.error("run failed", extra={"reason": str(error)})
         raise typer.Exit(ExitCode.USAGE) from error
     try:
-        settings = Settings() if database is None else Settings(database=database)
-        path, count = export_rates(settings.database, folder, when)
+        settings = _settings(database=database, exports_dir=folder)
+        path, count = export_rates(settings.database, settings.exports_dir, when)
     except (OSError, ValidationError, duckdb.Error) as error:
         log.error("run failed", extra={"reason": str(error).splitlines()[0]})
         raise typer.Exit(ExitCode.FAILED) from error
@@ -453,15 +462,17 @@ def run_daily(
     day: Annotated[
         str, typer.Option("--date", help="The business day, as YYYY-MM-DD.")
     ],
-    inbox: Annotated[Path, typer.Option(help="Where statement files arrive.")] = Path(
-        "data/inbox/statements"
-    ),
+    inbox: Annotated[
+        Path | None, typer.Option(help="Where statement files arrive. Beats .env.")
+    ] = None,
     outputs: Annotated[
-        Path, typer.Option(help="Where the day's Parquet output goes.")
-    ] = Path("data/outputs"),
+        Path | None,
+        typer.Option(help="Where the day's Parquet output goes. Beats .env."),
+    ] = None,
     xsd: Annotated[
-        Path, typer.Option(help="The camt.053 schema statements must follow.")
-    ] = Path("schemas/iso20022/camt.053.001.08.xsd"),
+        Path | None,
+        typer.Option(help="The camt.053 schema statements must follow. Beats .env."),
+    ] = None,
     database: Annotated[
         Path | None, typer.Option(help="The DuckDB file to load into. Beats .env.")
     ] = None,
@@ -470,7 +481,12 @@ def run_daily(
         typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
     ] = True,
 ) -> None:
-    """Load new statements from the inbox, quarantine bad ones, and write the day's entries."""
+    """Land new statement files, load each statement once, and write the day's entries.
+
+    Files in the inbox are landed and then removed from it. Every landed file not yet
+    loaded is loaded, oldest first; one with a statement that must not be loaded is
+    copied to quarantine with its reasons, and the run exits 3.
+    """
     run_id = new_run_id()
     configure_logging(run_id, json_format=log_json)
     log.info("run started", extra={"command": "run-daily", "date": day})
@@ -479,45 +495,77 @@ def run_daily(
     except ValueError as error:
         log.error("run failed", extra={"reason": str(error)})
         raise typer.Exit(ExitCode.USAGE) from error
-    files = sorted(inbox.glob("*.xml"))
-    loaded, already, rejected = 0, 0, 0
+    entries, already, rejected = 0, 0, 0
     try:
-        settings = Settings() if database is None else Settings(database=database)
+        settings = _settings(
+            database=database, inbox_dir=inbox, outputs_dir=outputs, statements_xsd=xsd
+        )
+        archived = archive_inbox(settings.inbox_dir, settings.landing_dir, run_id)
         settings.database.parent.mkdir(parents=True, exist_ok=True)
         with duckdb.connect(settings.database) as connection:
-            start_run(connection, run_id, "statements", datetime.now(UTC))
-            for path in files:
+            create_statement_tables(connection)
+            start_run(connection, run_id, STATEMENTS, datetime.now(UTC))
+            pending = unprocessed(
+                connection, landed_files(settings.landing_dir, STATEMENTS)
+            )
+            for landed in pending:
+                status, reasons, count = "applied", None, 0
                 try:
-                    count = load_statement(connection, path, xsd)
+                    result = load_landed(
+                        connection,
+                        settings.landing_dir,
+                        landed,
+                        settings.statements_xsd,
+                    )
                 except StatementRejected as reason:
-                    quarantine(
-                        path, settings.quarantine_dir / "statements", str(reason)
+                    reasons = [str(reason)]
+                else:
+                    entries += result.entries
+                    already += result.already
+                    count = result.entries
+                    reasons = result.problems or None
+                if reasons:
+                    status = "quarantined"
+                    rejected += 1
+                    quarantine_landed(
+                        settings.landing_dir,
+                        landed,
+                        settings.quarantine_dir / STATEMENTS,
+                        "\n".join(reasons),
                     )
                     log.warning(
                         "statement quarantined",
-                        extra={"file": path.name, "reason": str(reason)},
+                        extra={"file": landed.file, "reasons": reasons},
                     )
-                    rejected += 1
-                    continue
-                if count is None:
-                    already += 1
-                else:
-                    loaded += count
-            output = outputs / f"statement_entries_{when.isoformat()}.parquet"
-            written = write_entries(connection, when, output)
-            status = "quarantined" if rejected else "succeeded"
-            counts = {"inserted": loaded}
-            finish_run(
-                connection, run_id, datetime.now(UTC), status, counts, len(files)
+                record_processed(
+                    connection,
+                    landed,
+                    run_id,
+                    datetime.now(UTC),
+                    status,
+                    count,
+                    None if reasons is None else "\n".join(reasons),
+                )
+            output = (
+                settings.outputs_dir / f"statement_entries_{when.isoformat()}.parquet"
             )
-    except (OSError, ValidationError, duckdb.Error) as error:
-        log.error("run failed", extra={"reason": str(error).splitlines()[0]})
-        raise typer.Exit(ExitCode.FAILED) from error
+            written = write_entries(connection, when, output)
+            finish_run(
+                connection,
+                run_id,
+                datetime.now(UTC),
+                "quarantined" if rejected else "succeeded",
+                {"inserted": entries},
+                len(pending),
+            )
+    except (OSError, ValidationError, LandingError, duckdb.Error) as error:
+        raise _failed(error) from error
     log.info(
         "run finished",
         extra={
-            "files": len(files),
-            "entries_loaded": loaded,
+            "archived": len(archived),
+            "files": len(pending),
+            "entries_loaded": entries,
             "already_loaded": already,
             "quarantined": rejected,
             "entries_written": written,

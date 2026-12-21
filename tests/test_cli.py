@@ -12,6 +12,7 @@ from typer.testing import CliRunner, Result
 
 from banking_pipelines.cli import ExitCode, app
 from banking_pipelines.gleif_dlt import gleif_pipeline
+from banking_pipelines.incremental import start_run
 
 runner = CliRunner()
 
@@ -331,6 +332,21 @@ def test_export_rates_fails_without_a_warehouse() -> None:
     assert result.exit_code == ExitCode.FAILED
 
 
+SAMPLES = (
+    "camt053_statement.xml",
+    "camt053_usd_saturday.xml",
+    "camt053_eur_does_not_add_up.xml",
+)
+
+
+def deliver(samples_dir: Path) -> None:
+    """Put the three sample statements in the inbox, as the bank would."""
+    inbox = Path("data/inbox/statements")
+    inbox.mkdir(parents=True, exist_ok=True)
+    for name in SAMPLES:
+        shutil.copy(samples_dir / name, inbox / name)
+
+
 @pytest.fixture
 def daily(samples_dir: Path, fixtures_dir: Path, iso20022_dir: Path) -> None:
     """Set up a warehouse with rates, an inbox of three statements, and the schema."""
@@ -338,42 +354,111 @@ def daily(samples_dir: Path, fixtures_dir: Path, iso20022_dir: Path) -> None:
         app,
         ["load-rates", str(fixtures_dir / "ecb" / "ecb_exr_2026-11-02_2026-12-11.csv")],
     )
-    inbox = Path("data/inbox/statements")
-    inbox.mkdir(parents=True)
-    for name in (
-        "camt053_statement.xml",
-        "camt053_usd_saturday.xml",
-        "camt053_eur_does_not_add_up.xml",
-    ):
-        shutil.copy(samples_dir / name, inbox / name)
+    deliver(samples_dir)
     Path("schemas/iso20022").mkdir(parents=True)
     shutil.copy(iso20022_dir / "camt.053.001.08.xsd", "schemas/iso20022/")
 
 
+def statement_runs() -> list[tuple[object, ...]]:
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        return connection.execute(
+            "SELECT status, rows_in, inserted FROM run_log"
+            " WHERE source = 'statements' ORDER BY started_at"
+        ).fetchall()
+
+
 @pytest.mark.usefixtures("daily")
-def test_run_daily_loads_quarantines_then_loads_nothing_new() -> None:
+def test_run_daily_lands_loads_and_quarantines(samples_dir: Path) -> None:
     first = runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
     assert first.exit_code == ExitCode.QUARANTINED
     assert logs(first.stderr)[-1] == logs(first.stderr)[-1] | {
+        "archived": 3,
         "files": 3,
         "entries_loaded": 7,
         "already_loaded": 0,
         "quarantined": 1,
         "entries_written": 3,
     }
-    reason = Path(
-        "data/quarantine/statements/camt053_eur_does_not_add_up.xml.reason.txt"
+    assert list(Path("data/inbox/statements").iterdir()) == []
+    landed = sorted(Path("data/landing/statements").rglob("*.xml"))
+    assert [path.name.split("_", 2)[2] for path in landed] == sorted(SAMPLES)
+    [reason] = Path("data/quarantine/statements").glob("*.reason.txt")
+    assert reason.name.endswith("_camt053_eur_does_not_add_up.xml.reason.txt")
+    assert reason.read_text(encoding="utf-8").startswith(
+        "LABB-20261211-12345679: opening 12500.00 plus movements"
     )
     assert "but closing is 10159.75" in reason.read_text(encoding="utf-8")
+
+
+@pytest.mark.usefixtures("daily")
+def test_run_daily_twice_loads_nothing_new(samples_dir: Path) -> None:
+    runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
     second = runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
     assert second.exit_code == ExitCode.OK
-    assert logs(second.stderr)[-1]["entries_loaded"] == 0
-    assert logs(second.stderr)[-1]["already_loaded"] == 2
-    with duckdb.connect("data/warehouse.duckdb") as connection:
-        assert connection.execute(
-            "SELECT status, rows_in, inserted FROM run_log"
-            " WHERE source = 'statements' ORDER BY started_at"
-        ).fetchall() == [("quarantined", 3, 7), ("succeeded", 2, 0)]
+    assert logs(second.stderr)[-1]["files"] == 0
+    deliver(samples_dir)  # the bank sends the same files again
+    third = runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
+    assert third.exit_code == ExitCode.QUARANTINED
+    assert logs(third.stderr)[-1] == logs(third.stderr)[-1] | {
+        "archived": 3,
+        "entries_loaded": 0,
+        "already_loaded": 2,
+        "quarantined": 1,
+    }
+    assert len(list(Path("data/landing/statements").rglob("*.xml"))) == 6
+    assert len(list(Path("data/quarantine/statements").glob("*.reason.txt"))) == 2
+    assert statement_runs() == [
+        ("quarantined", 3, 7),
+        ("succeeded", 0, 0),
+        ("quarantined", 3, 0),
+    ]
+
+
+@pytest.mark.usefixtures("daily")
+def test_a_later_file_with_the_same_name_is_kept_too(samples_dir: Path) -> None:
+    runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
+    later = Path("data/inbox/statements/camt053_statement.xml")
+    later.write_text("not xml", encoding="utf-8")
+    result = runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
+    assert result.exit_code == ExitCode.QUARANTINED
+    kept = sorted(Path("data/landing/statements").rglob("*_camt053_statement.xml"))
+    assert [path.read_bytes()[:7] for path in kept] == [b"<?xml v", b"not xml"]
+    [reason] = Path("data/quarantine/statements").glob("*_camt053_statement.xml.*")
+    assert reason.read_text(encoding="utf-8").startswith("not safe, well-formed XML")
+
+
+@pytest.mark.usefixtures("daily")
+def test_a_crash_after_landing_is_picked_up_next_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_start_run = start_run
+    crashes = [duckdb.IOException("IO Error: disk gone")]
+
+    def crash_once(*args: Any) -> None:
+        if crashes:
+            raise crashes.pop()
+        real_start_run(*args)
+
+    # Never monkeypatch.undo() here: it would also undo the chdir to the test folder.
+    monkeypatch.setattr("banking_pipelines.cli.start_run", crash_once)
+    crashed = runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
+    assert crashed.exit_code == ExitCode.FAILED
+    assert list(Path("data/inbox/statements").iterdir()) == []
+    result = runner.invoke(app, ["run-daily", "--date", "2026-12-12"])
+    assert logs(result.stderr)[-1]["entries_loaded"] == 7
+
+
+@pytest.mark.usefixtures("daily")
+def test_a_changed_landed_statement_stops_the_run() -> None:
+    runner.invoke(app, ["run-daily", "--date", "2026-12-12", "--database", "a.duckdb"])
+    landed = next(Path("data/landing/statements").rglob("*_usd_saturday.xml"))
+    landed.chmod(0o644)
+    landed.write_text("changed", encoding="utf-8")
+    result = runner.invoke(
+        app, ["run-daily", "--date", "2026-12-12", "--database", "b.duckdb"]
+    )
+    assert result.exit_code == ExitCode.FAILED
+    assert "has changed since it landed" in str(logs(result.stderr)[-1]["reason"])
 
 
 def test_run_daily_refuses_a_bad_date() -> None:

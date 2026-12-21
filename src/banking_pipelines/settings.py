@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     landing_dir: Path = Path("data/landing")
     quarantine_dir: Path = Path("data/quarantine")
     database: Path = Path("data/warehouse.duckdb")
+    inbox_dir: Path = Path("data/inbox/statements")  # where statement files arrive
+    outputs_dir: Path = Path("data/outputs")  # the day's Parquet files
+    exports_dir: Path = Path("data/exports")  # the day's rates as CSV
+    statements_xsd: Path = Path("schemas/iso20022/camt.053.001.08.xsd")
     gleif_base_url: str = "https://api.gleif.org/api/v1"
     api_token: SecretStr | None = None
     webhook_secret: SecretStr | None = None

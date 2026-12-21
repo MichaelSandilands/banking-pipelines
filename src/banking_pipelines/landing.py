@@ -58,7 +58,7 @@ def landed_name(
 ) -> str:
     """Return a landed file's name: when it arrived, the run, an optional part."""
     stamp = received_at.astimezone(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    tail = "" if part is None else "_" + re.sub(r"[^A-Za-z0-9.-]+", "-", part)
+    tail = "" if part is None else "_" + re.sub(r"[^A-Za-z0-9._-]+", "-", part)
     return f"{stamp}_{run_id}{tail}{suffix}"
 
 

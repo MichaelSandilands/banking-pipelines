@@ -1,9 +1,31 @@
 """Fixtures shared by every test file."""
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+PROJECT_DATA = Path(__file__).parent.parent / "data"
+
+
+def _snapshot(folder: Path) -> dict[str, tuple[int, int]]:
+    """Return each file under folder with its size and modification time."""
+    return {
+        str(path): (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+
+
+@pytest.fixture(autouse=True, scope="session")
+def project_data_untouched() -> Iterator[None]:
+    """Fail the session if any test wrote to the project's real data/ folder."""
+    before = _snapshot(PROJECT_DATA)
+    yield
+    after = _snapshot(PROJECT_DATA)
+    changed = sorted(set(before.items()) ^ set(after.items()))
+    assert not changed, f"tests changed the project's data/ folder: {changed[:5]}"
 
 
 @pytest.fixture(autouse=True)
