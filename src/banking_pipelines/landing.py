@@ -22,7 +22,7 @@ from typing import Any
 
 import requests
 
-from banking_pipelines.atomic import write_new
+from banking_pipelines.atomic import write_atomic, write_new
 
 MANIFEST = "manifest.jsonl"
 SUFFIXES = {"csv": ".csv", "json": ".json", "xml": ".xml"}  # by Content-Type
@@ -177,6 +177,21 @@ def read_landed(root: Path, landed: LandedFile) -> bytes:
     ):
         raise LandingError(f"{landed.file} has changed since it landed")
     return data
+
+
+def quarantine_landed(
+    root: Path, landed: LandedFile, folder: Path, reason: str
+) -> Path:
+    """Copy a landed file into folder, with its reason beside it; return the copy.
+
+    The landed file itself stays where it is, unchanged. Its name is unique to its
+    extraction, so a later file can never overwrite the copy.
+    """
+    target = folder / Path(landed.file).name
+    folder.mkdir(parents=True, exist_ok=True)
+    write_atomic(target.with_name(f"{target.name}.reason.txt"), f"{reason}\n".encode())
+    write_atomic(target, read_landed(root, landed))
+    return target
 
 
 def _append(manifest: Path, entry: dict[str, Any]) -> None:

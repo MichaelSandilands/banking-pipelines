@@ -16,6 +16,7 @@ from banking_pipelines.landing import (
     landed_files,
     landed_name,
     manifest_path,
+    quarantine_landed,
     read_landed,
     read_manifest,
     suffix_for,
@@ -189,3 +190,17 @@ def test_read_landed_refuses_a_missing_file(tmp_path: Path, changes: bytes) -> N
     (tmp_path / landed.file).unlink()
     with pytest.raises(LandingError, match="in the manifest but missing"):
         read_landed(tmp_path, landed)
+
+
+def test_quarantine_copies_the_file_with_its_reason(
+    tmp_path: Path, changes: bytes
+) -> None:
+    landed = land(tmp_path / "landing", changes)
+    copy = quarantine_landed(
+        tmp_path / "landing", landed, tmp_path / "quarantine", "two USD rates"
+    )
+    assert copy == tmp_path / "quarantine" / Path(landed.file).name
+    assert copy.read_bytes() == changes
+    reason = copy.with_name(copy.name + ".reason.txt")
+    assert reason.read_text(encoding="utf-8") == "two USD rates\n"
+    assert read_landed(tmp_path / "landing", landed) == changes

@@ -17,7 +17,9 @@ from banking_pipelines.contracts import validate_rows, write_quarantine
 from banking_pipelines.db import count_rates, create_tables, load_rates
 from banking_pipelines.delivery import send_event
 from banking_pipelines.ecb import read_ecb_rates
+from banking_pipelines.ecb_apply import APPLY_RUNS, apply_landed
 from banking_pipelines.ecb_extract import EXTRACT_RUNS, ExtractError, extract_ecb
+from banking_pipelines.ecb_extract import SOURCE as ECB_SOURCE
 from banking_pipelines.exports import export_rates
 from banking_pipelines.fetch import FetchError, make_session
 from banking_pipelines.gleif_dlt import (
@@ -34,10 +36,9 @@ from banking_pipelines.incremental import (
     change_window,
     finish_run,
     last_watermark,
-    merge_rates,
-    read_ecb_changes,
     start_run,
 )
+from banking_pipelines.landing import LandingError, land_bytes
 from banking_pipelines.logs import configure_logging, new_run_id
 from banking_pipelines.settings import Settings
 from banking_pipelines.statements import (
@@ -242,11 +243,12 @@ def extract_ecb_command(
 @app.command("apply-rate-changes")
 def apply_rate_changes(
     changes_file: Annotated[
-        Path,
+        Path | None,
         typer.Argument(
-            help="An ECB CSV file: every rate, or the changes since a moment."
+            help="An ECB CSV file to land first, such as one saved by hand. Without"
+            " it, only what extract-ecb landed is applied."
         ),
-    ],
+    ] = None,
     database: Annotated[
         Path | None, typer.Option(help="The DuckDB file to load into. Beats .env.")
     ] = None,
@@ -255,7 +257,7 @@ def apply_rate_changes(
         typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
     ] = True,
 ) -> None:
-    """Apply ECB rate changes with MERGE, safe to repeat, and record the run in run_log."""
+    """Apply landed ECB files not yet applied, oldest first, with MERGE; log the run."""
     run_id = new_run_id()
     configure_logging(run_id, json_format=log_json)
     log.info(
@@ -263,35 +265,62 @@ def apply_rate_changes(
         extra={"command": "apply-rate-changes", "source": str(changes_file)},
     )
     try:
-        settings = Settings() if database is None else Settings(database=database)
+        settings = _settings(database=database)
+        if changes_file is not None:
+            land_bytes(
+                settings.landing_dir,
+                ECB_SOURCE,
+                changes_file.read_bytes(),
+                run_id=run_id,
+                received_at=datetime.now(UTC),
+                request={"file": str(changes_file)},
+                suffix=changes_file.suffix or ".csv",
+            )
         settings.database.parent.mkdir(parents=True, exist_ok=True)
         with duckdb.connect(settings.database) as connection:
             create_tables(connection)
-            start_run(connection, run_id, "ecb_rates", datetime.now(UTC))
+            start_run(connection, run_id, APPLY_RUNS, datetime.now(UTC))
             try:
-                changes = read_ecb_changes(changes_file)
-                connection.execute("BEGIN TRANSACTION")
-                try:
-                    counts = merge_rates(connection, changes)
-                except duckdb.Error:
-                    connection.execute("ROLLBACK")
-                    raise
-                finish_run(
+                applied = apply_landed(
                     connection,
+                    settings.landing_dir,
+                    settings.quarantine_dir / ECB_SOURCE,
                     run_id,
-                    datetime.now(UTC),
-                    "succeeded",
-                    counts,
-                    len(changes),
                 )
-                connection.execute("COMMIT")
-            except OSError, SchemaDriftError, duckdb.Error:
+            except OSError, LandingError, SchemaDriftError, duckdb.Error:
                 finish_run(connection, run_id, datetime.now(UTC), "failed")
                 raise
-    except (OSError, ValidationError, SchemaDriftError, duckdb.Error) as error:
-        log.error("run failed", extra={"reason": str(error).splitlines()[0]})
-        raise typer.Exit(ExitCode.FAILED) from error
-    log.info("run finished", extra={"rows_in": len(changes), **counts})
+            status = "quarantined" if applied.quarantined else "succeeded"
+            finish_run(
+                connection,
+                run_id,
+                datetime.now(UTC),
+                status,
+                applied.counts,
+                applied.rows_in,
+            )
+    except (
+        OSError,
+        ValidationError,
+        LandingError,
+        SchemaDriftError,
+        duckdb.Error,
+    ) as error:
+        raise _failed(error) from error
+    for file in applied.quarantined:
+        log.warning("file quarantined", extra={"file": file})
+    log.info(
+        "run finished",
+        extra={
+            "files": applied.files,
+            "quarantined": len(applied.quarantined),
+            "skipped": len(applied.skipped),
+            "rows_in": applied.rows_in,
+            **applied.counts,
+        },
+    )
+    if applied.quarantined:
+        raise typer.Exit(ExitCode.QUARANTINED)
 
 
 @app.command("load-gleif")

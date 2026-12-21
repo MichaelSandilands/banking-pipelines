@@ -190,10 +190,15 @@ def test_a_failed_merge_changes_nothing(
     def broken(*args: object) -> dict[str, int]:
         raise duckdb.ConversionException("Conversion Error: broken on purpose")
 
-    monkeypatch.setattr("banking_pipelines.cli.merge_rates", broken)
+    monkeypatch.setattr("banking_pipelines.ecb_apply.merge_rates", broken)
     result = runner.invoke(app, ["apply-rate-changes", str(ecb_full)])
     assert result.exit_code == ExitCode.FAILED
     assert run_log() == [("failed", None, None, None, None)]
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        for table in ("ecb_rates", "raw_ecb.rate_changes", "processed_files"):
+            assert connection.execute(f"SELECT count(*) FROM {table}").fetchone() == (
+                0,
+            )
 
 
 GLEIF = "https://api.gleif.org/api/v1/lei-records"

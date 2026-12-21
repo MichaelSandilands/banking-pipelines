@@ -1,6 +1,7 @@
 """Incremental loads: watermarks, change windows, schema drift and an idempotent MERGE."""
 
 import csv
+import io
 from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
@@ -111,20 +112,24 @@ def read_ecb_changes(path: Path) -> list[RateChange]:
 
     A full answer has no ACTION column: every row is a Replace.
     """
-    with path.open(encoding="utf-8", newline="") as file:
-        reader = csv.DictReader(file)
-        check_columns(reader.fieldnames or [], ECB_COLUMNS, ECB_CHANGE_COLUMNS)
-        changes = []
-        for row in reader:
-            action = row.get("ACTION", "Replace")
-            if action not in ACTIONS:
-                raise SchemaDriftError(f"unknown ACTION {action!r}")
-            rate = EcbRate(
-                row["CURRENCY"],
-                date.fromisoformat(row["TIME_PERIOD"]),
-                parse_amount(row["OBS_VALUE"]),
-            )
-            changes.append(RateChange(action, rate))
+    return parse_ecb_changes(path.read_text(encoding="utf-8"))
+
+
+def parse_ecb_changes(text: str) -> list[RateChange]:
+    """Read ECB CSV text of rates, or of changes to them, after checking its columns."""
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    check_columns(reader.fieldnames or [], ECB_COLUMNS, ECB_CHANGE_COLUMNS)
+    changes = []
+    for row in reader:
+        action = row.get("ACTION", "Replace")
+        if action not in ACTIONS:
+            raise SchemaDriftError(f"unknown ACTION {action!r}")
+        rate = EcbRate(
+            row["CURRENCY"],
+            date.fromisoformat(row["TIME_PERIOD"]),
+            parse_amount(row["OBS_VALUE"]),
+        )
+        changes.append(RateChange(action, rate))
     return changes
 
 
