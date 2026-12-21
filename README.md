@@ -163,6 +163,8 @@ pipeline does not use them:
     schemas/iso20022/        official ISO 20022 schemas
     lab/                     the lab notebooks, each in three editor versions
 
+The lab notebooks show the code as it was at each lab; `src/` is the current code.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
