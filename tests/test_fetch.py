@@ -175,6 +175,52 @@ def test_get_with_retries_never_retries_a_client_error(fixtures_dir: Path) -> No
     assert len(responses.calls) == 1
 
 
+@responses.activate
+def test_get_with_retries_refuses_a_retry_after_above_the_cap() -> None:
+    responses.get(URL, status=503, headers={"Retry-After": "301"})
+    waits: list[float] = []
+    with pytest.raises(FetchError, match="asks us to wait 301s, more than the 300s"):
+        get_with_retries(make_session(), URL, sleep=waits.append)
+    assert waits == []
+    assert len(responses.calls) == 1
+
+
+@responses.activate
+def test_get_with_retries_takes_its_own_cap() -> None:
+    responses.get(URL, status=429, headers={"Retry-After": "20"})
+    responses.get(URL, json={})
+    waits: list[float] = []
+    get_with_retries(make_session(), URL, sleep=waits.append, max_retry_after=20)
+    assert waits == [20.0]
+    with pytest.raises(FetchError, match="more than the 10s we allow"):
+        responses.get(URL, status=429, headers={"Retry-After": "20"})
+        get_with_retries(make_session(), URL, sleep=waits.append, max_retry_after=10)
+
+
+@responses.activate
+def test_get_with_retries_returns_an_accepted_status(fixtures_dir: Path) -> None:
+    body = saved(fixtures_dir, "ecb/ecb_exr_four_updated_after_now.csv")
+    responses.get(URL, status=404, body=body, content_type="application/problem+json")
+    response = get_with_retries(make_session(), URL, accept_statuses={404})
+    assert response.status_code == 404
+    assert response.json()["detail"].startswith("No Series was returned")
+
+
+def test_get_with_retries_takes_a_longer_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def get(url: str, **kwargs: Any) -> requests.Response:
+        seen.update(kwargs)
+        return fake(200, "{}", "application/json")
+
+    session = make_session()
+    monkeypatch.setattr(session, "get", get)
+    get_with_retries(session, URL, timeout=(5.0, 300.0))
+    assert seen["timeout"] == (5.0, 300.0)
+
+
 def test_get_with_retries_always_sets_a_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

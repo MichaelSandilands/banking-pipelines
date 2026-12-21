@@ -2,7 +2,7 @@
 
 import random
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -14,6 +14,7 @@ USER_AGENT = (
 )
 TIMEOUT = (5.0, 30.0)  # seconds to connect, then seconds to wait for data
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_RETRY_AFTER = 300.0  # seconds: a server asking for a longer wait has a problem
 GLEIF_PAGE_LIMIT = 10_000  # GLEIF's page numbers reach no further than this record
 
 
@@ -77,18 +78,34 @@ def get_with_retries(
     params: Mapping[str, str] | None = None,
     attempts: int = 4,
     sleep: Callable[[float], None] = time.sleep,
+    timeout: tuple[float, float] = TIMEOUT,
+    accept_statuses: Collection[int] = frozenset(),
+    max_retry_after: float = MAX_RETRY_AFTER,
 ) -> requests.Response:
     """GET url, retrying network errors and the statuses in RETRY_STATUSES.
 
+    Args:
+        session: The session to send the request with.
+        url: The address to GET.
+        params: Query parameters.
+        attempts: How many times to try, at most.
+        sleep: How to wait between attempts.
+        timeout: Seconds to connect, then seconds to wait for data. Raise the second
+            for a slow source, rather than for every caller.
+        accept_statuses: Error statuses that are an answer, not a failure, such as a
+            404 that means "nothing changed": the response is returned.
+        max_retry_after: The longest Retry-After wait to honour, in seconds.
+
     Raises:
-        FetchError: on any other error status, or when the attempts run out.
+        FetchError: on any other error status, when the attempts run out, or when the
+            server asks us to wait longer than max_retry_after.
     """
     attempt = 0
     while True:
         attempt += 1
         last = attempt == attempts
         try:
-            response = session.get(url, params=params, timeout=TIMEOUT)
+            response = session.get(url, params=params, timeout=timeout)
         except (requests.ConnectionError, requests.Timeout) as error:
             if last:
                 raise FetchError(
@@ -100,8 +117,15 @@ def get_with_retries(
             wait = retry_after_seconds(
                 response.headers.get("Retry-After"), datetime.now(UTC)
             )
+            if wait is not None and wait > max_retry_after:
+                raise FetchError(
+                    f"{url}: HTTP {response.status_code} asks us to wait {wait:.0f}s,"
+                    f" more than the {max_retry_after:.0f}s we allow"
+                )
             sleep(backoff_seconds(attempt) if wait is None else wait)
             continue
+        if response.status_code in accept_statuses:
+            return response
         if not response.ok:
             raise FetchError(
                 f"{url}: HTTP {response.status_code}: {error_detail(response)}"
