@@ -12,7 +12,7 @@ Apache Airflow.
 | Step | Source | What happens |
 | :--- | :--- | :--- |
 | Rates | ECB Data Portal | Changes since the last extract, with a 3-day look-back, landed, then merged idempotently; schema drift stops the step; two rows for one day are quarantined |
-| Counterparties | GLEIF API | Records changed since the last extract, with a 1-day look-back, landed page by page and reconciled against GLEIF's total; loaded raw with dlt, merged on the LEI; checked, then published as typed tables |
+| Counterparties | GLEIF API | Records changed since the last extract, with a 1-day look-back, paged by cursor, landed page by page and reconciled against GLEIF's total; loaded raw with dlt, merged on the LEI; checked, then published as typed tables |
 | Statements | ISO 20022 camt.053 files | Landed and removed from the inbox; each statement validated against the XSD, its control totals checked, converted to EUR at the day's rate (half to even), loaded once |
 | Payment events | Webhooks | Signatures checked (Standard Webhooks), stale timestamps refused, each `webhook-id` recorded once, a payment's status only moved forward |
 | Outputs | DuckDB | The day's statement entries as Parquet with an explicit schema, the day's rates as CSV |

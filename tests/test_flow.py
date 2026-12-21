@@ -5,9 +5,9 @@ statements are the invented samples. The second run lands its own extracts, whic
 overlap the first's, and must add no duplicate rows.
 """
 
-import copy
 import json
 import shutil
+from collections.abc import Callable
 from datetime import UTC, date, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,7 +19,7 @@ from responses import matchers
 from typer.testing import CliRunner
 
 from banking_pipelines.cli import ExitCode, app
-from banking_pipelines.gleif_extract import gleif_params
+from banking_pipelines.gleif_extract import CURSOR, gleif_params
 from banking_pipelines.landing import read_manifest
 
 runner = CliRunner()
@@ -52,22 +52,21 @@ def ecb_answer(fixtures_dir: Path, name: str) -> bytes:
     return (fixtures_dir / "ecb" / name).read_bytes()
 
 
-def gleif_pages(fixtures_dir: Path) -> list[dict[str, Any]]:
-    """Return the real Irish page as two pages of 30 and 20, 50 records in all."""
+def gleif_pages(
+    fixtures_dir: Path, build: Callable[..., dict[str, Any]], since: date
+) -> list[tuple[dict[str, str], dict[str, Any]]]:
+    """Return 50 real Irish records as two cursor pages of 30 and 20, with their queries."""
     real = json.loads(
         (fixtures_dir / "gleif" / "gleif_ie_general_page1.json").read_text(
             encoding="utf-8"
         )
     )
-    pages = []
-    for number, records in enumerate((real["data"][:30], real["data"][30:]), 1):
-        page = copy.deepcopy(real)
-        page["data"] = records
-        page["meta"]["pagination"].update(
-            currentPage=number, lastPage=2, total=50, perPage=30
-        )
-        pages.append(page)
-    return pages
+    first = gleif_params("IE", since, 30)
+    second = {**first, CURSOR: "after-30"}
+    return [
+        (first, build(real["data"][:30], 50, second)),
+        (second, build(real["data"][30:], 50)),
+    ]
 
 
 def deliver(samples_dir: Path) -> None:
@@ -95,7 +94,11 @@ def watermark(source: str) -> Any:
 
 
 def run_once(
-    fixtures_dir: Path, samples_dir: Path, ecb_params: dict[str, str], ecb_file: str
+    fixtures_dir: Path,
+    samples_dir: Path,
+    build: Callable[..., dict[str, Any]],
+    ecb_params: dict[str, str],
+    ecb_file: str,
 ) -> list[int]:
     """Run every step once, in the DAG's order; return the exit codes."""
     gleif_since = (
@@ -112,8 +115,7 @@ def run_once(
             headers={"Last-Modified": "Thu, 17 Dec 2026 13:32:25 GMT"},
             match=[matchers.query_param_matcher({**ecb_params, "format": "csvdata"})],
         )
-        for number, page in enumerate(gleif_pages(fixtures_dir), 1):
-            params = gleif_params("IE", gleif_since, 30, number)
+        for params, page in gleif_pages(fixtures_dir, build, gleif_since):
             mock.get(
                 GLEIF,
                 json=page,
@@ -151,11 +153,16 @@ def counts() -> dict[str, int]:
         }
 
 
-def test_the_whole_flow_twice(fixtures_dir: Path, samples_dir: Path) -> None:
+def test_the_whole_flow_twice(
+    fixtures_dir: Path,
+    samples_dir: Path,
+    gleif_cursor_page: Callable[..., dict[str, Any]],
+) -> None:
     # Run 1: no watermarks, so everything from the start dates.
     first = run_once(
         fixtures_dir,
         samples_dir,
+        gleif_cursor_page,
         {"startPeriod": "2026-12-01"},
         "ecb_exr_four_start_2026-12-01.csv",
     )
@@ -176,6 +183,7 @@ def test_the_whole_flow_twice(fixtures_dir: Path, samples_dir: Path) -> None:
     second = run_once(
         fixtures_dir,
         samples_dir,
+        gleif_cursor_page,
         {"updatedAfter": since.isoformat(timespec="seconds")},
         "ecb_exr_four_updated_after_week_ago.csv",
     )

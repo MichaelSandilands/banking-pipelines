@@ -1,8 +1,12 @@
 """Fixtures shared by every test file."""
 
+import copy
+import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 
@@ -58,3 +62,37 @@ def samples_dir() -> Path:
 def iso20022_dir() -> Path:
     """Return the folder of official ISO 20022 XML schemas."""
     return Path(__file__).parent.parent / "schemas" / "iso20022"
+
+
+GleifPage = Callable[..., dict[str, Any]]
+GLEIF_RECORDS = "https://api.gleif.org/api/v1/lei-records"
+
+
+@pytest.fixture
+def gleif_cursor_page(fixtures_dir: Path) -> GleifPage:
+    """Return a builder of GLEIF cursor pages, shaped like the real first page.
+
+    build(records, total, next_params=None) gives a page of those records that says
+    total match, linking to the page asked for by next_params, or to none.
+    """
+    real = json.loads(
+        (fixtures_dir / "gleif" / "gleif_ie_cursor_sorted_page1.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    def build(
+        records: list[dict[str, Any]],
+        total: int,
+        next_params: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        page: dict[str, Any] = copy.deepcopy(real)
+        page["data"] = records
+        page["meta"]["pagination"]["total"] = total
+        if next_params is None:
+            del page["links"]["next"]
+        else:
+            page["links"]["next"] = f"{GLEIF_RECORDS}?{urlencode(next_params)}"
+        return page
+
+    return build

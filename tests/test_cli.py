@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from collections.abc import Callable
 from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any
@@ -208,15 +209,16 @@ GLEIF = "https://api.gleif.org/api/v1/lei-records"
 
 
 @pytest.fixture
-def gleif_page(fixtures_dir: Path) -> dict[str, Any]:
-    """Return a recorded GLEIF answer of 50 records, as the only page of 50."""
-    page: dict[str, Any] = json.loads(
+def gleif_page(
+    fixtures_dir: Path, gleif_cursor_page: Callable[..., dict[str, Any]]
+) -> dict[str, Any]:
+    """Return 50 recorded GLEIF records as the only cursor page, of 50."""
+    real = json.loads(
         (fixtures_dir / "gleif" / "gleif_ie_general_page1.json").read_text(
             encoding="utf-8"
         )
     )
-    page["meta"]["pagination"].update(lastPage=1, total=50)
-    return page
+    return gleif_cursor_page(real["data"], 50)
 
 
 def load_gleif(page: dict[str, Any], *options: str) -> tuple[Result, list[str]]:
