@@ -33,8 +33,10 @@ def send_event(
         }
         try:
             response = session.post(url, data=body, headers=headers, timeout=TIMEOUT)
-        except requests.ConnectionError as error:
-            problem = f"cannot connect: {type(error).__name__}"
+        except (requests.ConnectionError, requests.Timeout) as error:
+            # A lost answer may mean the receiver got the message: retrying is safe,
+            # because the receiver records each webhook-id once.
+            problem = f"no answer: {type(error).__name__}"
         else:
             if response.ok:
                 return response

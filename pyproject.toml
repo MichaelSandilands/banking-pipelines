@@ -1,6 +1,6 @@
 [project]
 name = "banking-pipelines"
-version = "0.3.0"
+version = "0.4.0"
 description = "Data pipelines for a Tier 1 bank: rates, reference data, payments and events."
 readme = "README.md"
 authors = [
@@ -58,7 +58,7 @@ branch = true
 
 [tool.coverage.report]
 show_missing = true
-fail_under = 90
+fail_under = 100
 
 [tool.ruff.lint]
 extend-select = ["D", "S113"]

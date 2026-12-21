@@ -6,6 +6,7 @@ import logging
 import pytest
 
 from banking_pipelines.logs import (
+    DLT_LOGGER,
     JsonFormatter,
     RunIdFilter,
     configure_logging,
@@ -91,3 +92,13 @@ def test_configure_logging_as_text(capsys: pytest.CaptureFixture[str]) -> None:
     logging.getLogger("banking_pipelines.test").warning("careful")
     line = capsys.readouterr().err.strip()
     assert line.endswith("WARNING banking_pipelines.test [run-3] careful")
+
+
+def test_dlt_logs_through_the_same_handler(capsys: pytest.CaptureFixture[str]) -> None:
+    configure_logging("run-4")
+    dlt_logger = logging.getLogger(DLT_LOGGER)
+    handler = dlt_logger.handlers[0]
+    handler.setFormatter(logging.Formatter("{message}", style="{"))  # as dlt does
+    dlt_logger.warning("columns had no data")
+    entry = json.loads(capsys.readouterr().err)
+    assert (entry["logger"], entry["run_id"]) == (DLT_LOGGER, "run-4")

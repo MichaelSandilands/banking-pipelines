@@ -1,6 +1,21 @@
-"""Load GLEIF LEI records with dlt: a REST API source, incremental, merged on the LEI."""
+"""Load landed GLEIF pages into the raw layer with dlt: one row per LEI, merged on it.
 
+The raw table, raw_gleif.lei_records, keeps each record as GLEIF sent it: with
+max_table_nesting = 0, attributes, relationships and links stay JSON columns, one row
+per record, and no child tables. Each row also says where it came from:
+
+* _golden_copy_publish_date: the GLEIF golden copy the page was served from;
+* _extracted_at: when the page was received;
+* _run_id: the run that extracted it;
+* _landed_file: the landed page it was read from.
+
+dlt reads the pages from landing, never from the network: what is loaded is exactly
+what was landed.
+"""
+
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Any
 
 import dlt
 import duckdb
@@ -8,9 +23,9 @@ from dlt.common.pipeline import LoadInfo
 from dlt.common.schema.typing import TSchemaContract
 from dlt.pipeline.exceptions import PipelineStepFailed
 from dlt.sources import DltSource
-from dlt.sources.helpers.rest_client.paginators import PageNumberPaginator
-from dlt.sources.rest_api import rest_api_source
-from dlt.sources.rest_api.typing import RESTAPIConfig
+
+from banking_pipelines.gleif_extract import read_page
+from banking_pipelines.landing import LandedFile, read_landed
 
 # New tables and columns may appear; a column whose type changes stops the run.
 CONTRACT: TSchemaContract = {
@@ -18,69 +33,87 @@ CONTRACT: TSchemaContract = {
     "columns": "evolve",
     "data_type": "freeze",
 }
+PIPELINE = "gleif_raw"
+DATASET = "raw_gleif"
+TABLE = "lei_records"
 
 
-def since_filter(last_update: str) -> str:
-    """Turn the cursor, a GLEIF timestamp or day, into GLEIF's filter: on or after that day."""
-    return f">={last_update[:10]}"
+def _last_update(record: dict[str, Any]) -> str:
+    """Return a record's lastUpdateDate: ISO 8601 UTC text, which sorts as time does."""
+    return str(record["attributes"]["registration"]["lastUpdateDate"])
 
 
-def gleif_config(
-    base_url: str, country: str, since: str, page_size: int = 200
-) -> RESTAPIConfig:
-    """Describe the GLEIF API to dlt: records for one country, updated on or after since."""
-    return {
-        "client": {
-            "base_url": base_url,
-            "paginator": PageNumberPaginator(
-                base_page=1,
-                page_param="page[number]",
-                total_path="meta.pagination.lastPage",
-            ),
+def page_records(
+    landing: Path, pages: Sequence[LandedFile]
+) -> Iterator[dict[str, Any]]:
+    """Yield one record per LEI from landed pages, with where it came from.
+
+    An LEI can arrive twice when a window overlaps the last one, or a record moves
+    while we page. The newest version is kept; between equals, the later page.
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    for landed in pages:
+        page = read_page(read_landed(landing, landed))
+        published = page["meta"]["goldenCopy"]["publishDate"]
+        for record in page["data"]:
+            current = latest.get(record["id"])
+            if current is None or _last_update(record) >= _last_update(current):
+                latest[record["id"]] = {
+                    **record,
+                    "_golden_copy_publish_date": published,
+                    "_extracted_at": landed.received_at,
+                    "_run_id": landed.run_id,
+                    "_landed_file": landed.file,
+                }
+    yield from latest.values()
+
+
+def gleif_source(landing: Path, pages: Sequence[LandedFile]) -> DltSource:
+    """Return a dlt source of the records in landed pages, kept as JSON, merged on id."""
+
+    @dlt.resource(
+        name=TABLE,
+        primary_key="id",
+        write_disposition="merge",
+        columns={
+            "_golden_copy_publish_date": {"data_type": "timestamp"},
+            "_extracted_at": {"data_type": "timestamp"},
         },
-        "resource_defaults": {"primary_key": "id", "write_disposition": "merge"},
-        "resources": [
-            {
-                "name": "lei_records",
-                "endpoint": {
-                    "path": "lei-records",
-                    "data_selector": "data",
-                    "params": {
-                        "filter[entity.legalAddress.country]": country,
-                        "sort": "registration.lastUpdateDate",
-                        "page[size]": page_size,
-                        "filter[registration.lastUpdateDate]": "{incremental.start_value}",
-                    },
-                    "incremental": {
-                        "cursor_path": "attributes.registration.lastUpdateDate",
-                        "initial_value": since,
-                        "convert": since_filter,
-                    },
-                },
-            }
-        ],
-    }
+    )
+    def lei_records() -> Iterator[dict[str, Any]]:
+        yield from page_records(landing, pages)
 
+    @dlt.source(name="gleif")
+    def gleif() -> Any:
+        return lei_records
 
-def gleif_source(
-    base_url: str, country: str, since: str, page_size: int = 200
-) -> DltSource:
-    """Return a dlt source for GLEIF records, from gleif_config."""
-    return rest_api_source(gleif_config(base_url, country, since, page_size))
+    source = gleif()
+    source.max_table_nesting = 0  # attributes, relationships, links: JSON columns
+    return source
 
 
 def gleif_pipeline(database: Path) -> dlt.Pipeline:
     """Return the pipeline that loads GLEIF records into the raw_gleif schema of database.
 
-    dlt keeps its own state, such as the cursor, in a folder beside the database:
-    data/warehouse.duckdb has data/warehouse.dlt.
+    dlt keeps its own state in a folder beside the database: data/warehouse.duckdb
+    has data/warehouse.dlt.
     """
     return dlt.pipeline(
-        pipeline_name="gleif",
+        pipeline_name=PIPELINE,
         destination=dlt.destinations.duckdb(str(database)),
-        dataset_name="raw_gleif",
+        dataset_name=DATASET,
         pipelines_dir=str(database.with_suffix(".dlt")),
     )
+
+
+def has_old_layout(connection: duckdb.DuckDBPyConnection) -> bool:
+    """Return True if raw_gleif.lei_records still has 0.3.0's flattened columns."""
+    row = connection.execute(
+        "SELECT count(*) FROM information_schema.columns"
+        " WHERE table_schema = ? AND table_name = ? AND column_name = 'attributes__lei'",
+        [DATASET, TABLE],
+    ).fetchone()
+    return bool(row and row[0])
 
 
 def loaded_rows(pipeline: dlt.Pipeline, table: str) -> int:
@@ -104,25 +137,3 @@ def failure_reason(error: PipelineStepFailed) -> str:
     """Return the first line of why a step failed, without the offending data."""
     message = getattr(error.exception, "failed_message", None) or str(error.exception)
     return str(message).splitlines()[0].split(" Offending data item")[0]
-
-
-def check_load(connection: duckdb.DuckDBPyConnection) -> list[str]:
-    """Return what is wrong with the loaded LEI records: an empty list if nothing is."""
-    checks = {
-        "duplicate ids": (
-            "SELECT count(*) - count(DISTINCT id) FROM raw_gleif.lei_records"
-        ),
-        "ids that are not the LEI": (
-            "SELECT count(*) FROM raw_gleif.lei_records WHERE id <> attributes__lei"
-        ),
-        "records without a legal name": (
-            "SELECT count(*) FROM raw_gleif.lei_records"
-            " WHERE attributes__entity__legal_name__name IS NULL"
-        ),
-    }
-    problems = []
-    for problem, query in checks.items():
-        row = connection.execute(query).fetchone() or (0,)
-        if row[0]:
-            problems.append(f"{problem}: {row[0]}")
-    return problems

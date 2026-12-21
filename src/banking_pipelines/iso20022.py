@@ -1,5 +1,6 @@
 """ISO 20022 messages: read camt.053 bank statements, build pain.001 payment instructions."""
 
+import hashlib
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -48,41 +49,103 @@ def _signed(element: etree._Element) -> Decimal:
     return -amount if _text(element, "c:CdtDbtInd") == "DBIT" else amount
 
 
-def read_balances(root: etree._Element) -> dict[str, Decimal]:
-    """Return each balance on a camt.053 statement by its code, such as OPBD or CLBD."""
-    return {
-        _text(balance, "c:Tp/c:CdOrPrtry/c:Cd"): _signed(balance)
-        for balance in root.iterfind("c:BkToCstmrStmt/c:Stmt/c:Bal", NS)
-    }
+STMT = f"{{{CAMT053}}}Stmt"
+TOTAL_BALANCES = frozenset({"OPBD", "PRCD", "CLBD"})  # each at most once per statement
 
 
-def read_entries(root: etree._Element) -> list[Entry]:
-    """Return every booked entry on a camt.053 statement, in file order."""
+def _statement(element: etree._Element) -> etree._Element:
+    """Return element if it is a Stmt, or the only Stmt in a whole message.
+
+    Raises:
+        ValueError: if a message holds more or fewer than one statement. Read those
+            with read_statements, one statement at a time.
+    """
+    if element.tag == STMT:
+        return element
+    found = element.findall("c:BkToCstmrStmt/c:Stmt", NS)
+    if len(found) != 1:
+        raise ValueError(
+            f"the message has {len(found)} statements: use read_statements"
+        )
+    return found[0]
+
+
+def read_balances(statement: etree._Element) -> dict[str, Decimal]:
+    """Return each balance on one camt.053 statement by its code, such as OPBD or CLBD.
+
+    statement is a Stmt element, or a message that holds exactly one.
+
+    Raises:
+        ValueError: if OPBD, PRCD or CLBD appears twice, so the totals are unclear.
+    """
+    balances: dict[str, Decimal] = {}
+    for balance in _statement(statement).iterfind("c:Bal", NS):
+        code = _text(balance, "c:Tp/c:CdOrPrtry/c:Cd")
+        if code in TOTAL_BALANCES and code in balances:
+            raise ValueError(f"more than one {code} balance")
+        balances[code] = _signed(balance)
+    return balances
+
+
+def read_entries(statement: etree._Element) -> list[Entry]:
+    """Return every booked entry on one camt.053 statement, in file order.
+
+    statement is a Stmt element, or a message that holds exactly one.
+    """
+    stmt = _statement(statement)
+    account = _text(stmt, "c:Acct/c:Id/c:IBAN")
     entries = []
-    for statement in root.iterfind("c:BkToCstmrStmt/c:Stmt", NS):
-        account = _text(statement, "c:Acct/c:Id/c:IBAN")
-        for entry in statement.iterfind("c:Ntry", NS):
-            if _text(entry, "c:Sts/c:Cd") != "BOOK":
-                continue
-            amount = _signed(entry)
-            party = "c:Dbtr" if amount > 0 else "c:Cdtr"
-            details = "c:NtryDtls/c:TxDtls/"
-            entries.append(
-                Entry(
-                    account=account,
-                    booking_date=date.fromisoformat(_text(entry, "c:BookgDt/c:Dt")),
-                    value_date=date.fromisoformat(_text(entry, "c:ValDt/c:Dt")),
-                    amount=amount,
-                    currency=_attribute(entry, "c:Amt", "Ccy"),
-                    counterparty=entry.findtext(
-                        f"{details}c:RltdPties/{party}/c:Pty/c:Nm", namespaces=NS
-                    ),
-                    remittance=entry.findtext(
-                        f"{details}c:RmtInf/c:Ustrd", namespaces=NS
-                    ),
-                )
+    for entry in stmt.iterfind("c:Ntry", NS):
+        if _text(entry, "c:Sts/c:Cd") != "BOOK":
+            continue
+        amount = _signed(entry)
+        party = "c:Dbtr" if amount > 0 else "c:Cdtr"
+        details = "c:NtryDtls/c:TxDtls/"
+        entries.append(
+            Entry(
+                account=account,
+                booking_date=date.fromisoformat(_text(entry, "c:BookgDt/c:Dt")),
+                value_date=date.fromisoformat(_text(entry, "c:ValDt/c:Dt")),
+                amount=amount,
+                currency=_attribute(entry, "c:Amt", "Ccy"),
+                counterparty=entry.findtext(
+                    f"{details}c:RltdPties/{party}/c:Pty/c:Nm", namespaces=NS
+                ),
+                remittance=entry.findtext(f"{details}c:RmtInf/c:Ustrd", namespaces=NS),
             )
+        )
     return entries
+
+
+@dataclass(frozen=True)
+class Statement:
+    """One account's statement (Stmt) in a camt.053 message, read on its own."""
+
+    statement_id: str
+    iban: str
+    balances: dict[str, Decimal]
+    entries: list[Entry]
+    sha256: str  # of this statement's canonical XML: the same content, the same value
+
+
+def read_statements(root: etree._Element) -> list[Statement]:
+    """Return every statement in a camt.053 message, in file order.
+
+    Each has its own id, IBAN, balances and entries.
+
+    Raises:
+        ValueError: if a statement lacks something it must have.
+    """
+    return [
+        Statement(
+            statement_id=_text(stmt, "c:Id"),
+            iban=_text(stmt, "c:Acct/c:Id/c:IBAN"),
+            balances=read_balances(stmt),
+            entries=read_entries(stmt),
+            sha256=hashlib.sha256(etree.tostring(stmt, method="c14n")).hexdigest(),
+        )
+        for stmt in root.iterfind("c:BkToCstmrStmt/c:Stmt", NS)
+    ]
 
 
 @dataclass(frozen=True)

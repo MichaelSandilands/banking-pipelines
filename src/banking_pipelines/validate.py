@@ -1,5 +1,7 @@
 """Check raw records, and keep the ones that fail together with their reasons."""
 
+import math
+
 from banking_pipelines.naming import is_currency_code
 
 type Record = dict[str, str]
@@ -23,6 +25,8 @@ def check_record(record: Record) -> None:
         rate = float(record["rate"])
     except ValueError:
         raise RecordError(f"rate is not a number: {record['rate']!r}") from None
+    if not math.isfinite(rate):
+        raise RecordError(f"rate is not a finite number: {record['rate']!r}")
     if rate <= 0:
         raise RecordError(f"rate must be above zero: {record['rate']}")
 

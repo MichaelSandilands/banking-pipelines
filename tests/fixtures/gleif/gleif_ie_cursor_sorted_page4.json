@@ -1,0 +1,1 @@
+{"meta":{"goldenCopy":{"publishDate":"2026-12-21T00:00:00Z"},"pagination":{"perPage":10,"total":25}},"links":{"first":"https:\/\/api.gleif.org\/api\/v1\/lei-records?filter%5Bentity.legalAddress.country%5D=IE&filter%5Bregistration.lastUpdateDate%5D=%3E%3D2026-12-20&sort=registration.lastUpdateDate&page%5Bcursor%5D=%2A&page%5Bsize%5D=10"},"data":[]}

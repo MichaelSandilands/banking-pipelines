@@ -18,7 +18,9 @@ from banking_pipelines.statements import (
     MissingRate,
     StatementRejected,
     check_totals,
+    load_message,
     load_statement,
+    quarantine,
     rate_for,
     to_eur,
     write_entries,
@@ -115,7 +117,23 @@ def test_totals_that_do_not_add_up_say_by_how_much() -> None:
 
 
 def test_totals_need_both_balances() -> None:
-    assert check_totals({}, []) == ["no OPBD balance", "no CLBD balance"]
+    assert check_totals({}, []) == ["no OPBD or PRCD balance", "no CLBD balance"]
+    assert check_totals({"OPBD": Decimal(1)}, []) == ["no CLBD balance"]
+    assert check_totals({"CLBD": Decimal(1)}, []) == ["no OPBD or PRCD balance"]
+
+
+def test_prcd_opens_when_there_is_no_opbd() -> None:
+    balances = {"PRCD": Decimal("100.00"), "CLBD": Decimal("70.50")}
+    assert check_totals(balances, [entry("20.50"), entry("-50.00")]) == []
+
+
+def test_opbd_beats_prcd() -> None:
+    balances = {
+        "PRCD": Decimal("90.00"),
+        "OPBD": Decimal("100.00"),
+        "CLBD": Decimal("70.50"),
+    }
+    assert check_totals(balances, [entry("20.50"), entry("-50.00")]) == []
 
 
 def test_a_statement_loads_once(
@@ -182,7 +200,7 @@ def test_a_missing_rate_rejects_the_whole_statement(
 ) -> None:
     with duckdb.connect() as empty:
         create_tables(empty)
-        with pytest.raises(MissingRate):
+        with pytest.raises(StatementRejected, match="no USD rate in the 7 days"):
             load_statement(empty, samples_dir / "camt053_usd_saturday.xml", xsd)
         assert empty.execute("SELECT count(*) FROM statement_entries").fetchone() == (
             0,
@@ -208,3 +226,112 @@ def test_a_statement_without_entries_loads(
     path = tmp_path / "quiet.xml"
     path.write_text(quiet.replace("6522.99", "5000.00"), encoding="utf-8")
     assert load_statement(connection, path, xsd) == 0
+
+
+def two_statements(samples_dir: Path, eur_name: str = "camt053_statement.xml") -> bytes:
+    """Return a EUR sample with the USD sample's statement added: two accounts."""
+    eur = (samples_dir / eur_name).read_text(encoding="utf-8")
+    usd = (samples_dir / "camt053_usd_saturday.xml").read_text(encoding="utf-8")
+    usd_stmt = usd[usd.index("    <Stmt>") : usd.index("</Stmt>") + len("</Stmt>")]
+    at = eur.index("</Stmt>") + len("</Stmt>")
+    return (eur[:at] + "\n" + usd_stmt + eur[at:]).encode("utf-8")
+
+
+def test_each_statement_in_a_message_loads_with_its_own_id_and_account(
+    connection: duckdb.DuckDBPyConnection, samples_dir: Path, xsd: Path
+) -> None:
+    result = load_message(connection, two_statements(samples_dir), xsd, "two.xml")
+    assert (result.loaded, result.entries, result.problems) == (2, 7, [])
+    assert connection.execute(
+        "SELECT statement_id, account, entries, file FROM statements ORDER BY 1"
+    ).fetchall() == [
+        ("LABB-20261211-12345678", "IE04LABB99010012345678", 4, "two.xml"),
+        ("LABB-20261212-55555555", "IE49LABB99010055555555", 3, "two.xml"),
+    ]
+    assert connection.execute(
+        "SELECT DISTINCT statement_id, account FROM statement_entries ORDER BY 1"
+    ).fetchall() == [
+        ("LABB-20261211-12345678", "IE04LABB99010012345678"),
+        ("LABB-20261212-55555555", "IE49LABB99010055555555"),
+    ]
+
+
+def test_one_bad_statement_does_not_stop_the_other(
+    connection: duckdb.DuckDBPyConnection, samples_dir: Path, xsd: Path
+) -> None:
+    data = two_statements(samples_dir, "camt053_eur_does_not_add_up.xml")
+    result = load_message(connection, data, xsd, "two.xml")
+    assert (result.loaded, result.entries) == (1, 3)
+    [problem] = result.problems
+    assert problem.startswith("LABB-20261211-12345679: opening 12500.00")
+
+
+def test_load_statement_loads_what_it_can_then_says_what_it_refused(
+    connection: duckdb.DuckDBPyConnection, samples_dir: Path, xsd: Path, tmp_path: Path
+) -> None:
+    path = tmp_path / "two.xml"
+    path.write_bytes(two_statements(samples_dir, "camt053_eur_does_not_add_up.xml"))
+    with pytest.raises(StatementRejected, match="LABB-20261211-12345679: opening"):
+        load_statement(connection, path, xsd)
+    assert connection.execute("SELECT count(*) FROM statements").fetchone() == (1,)
+
+
+def test_the_same_statement_in_another_file_is_already_loaded(
+    connection: duckdb.DuckDBPyConnection, samples_dir: Path, xsd: Path
+) -> None:
+    alone = (samples_dir / "camt053_usd_saturday.xml").read_bytes()
+    load_message(connection, alone, xsd, "alone.xml")
+    result = load_message(connection, two_statements(samples_dir), xsd, "two.xml")
+    assert (result.loaded, result.already, result.entries) == (1, 1, 4)
+
+
+def test_a_statement_loaded_before_0_4_0_is_matched_by_its_file(
+    connection: duckdb.DuckDBPyConnection, samples_dir: Path, xsd: Path
+) -> None:
+    path = samples_dir / "camt053_usd_saturday.xml"
+    load_statement(connection, path, xsd)
+    connection.execute("UPDATE statements SET statement_sha256 = NULL, file = NULL")
+    assert load_statement(connection, path, xsd) is None
+    changed = path.read_bytes().replace(b"PO 88231", b"PO 88232")
+    result = load_message(connection, changed, xsd, "changed.xml")
+    assert result.problems == [
+        "LABB-20261212-55555555: loaded before, with other content"
+    ]
+
+
+def test_an_old_statements_table_gains_its_new_columns(
+    samples_dir: Path, xsd: Path
+) -> None:
+    with duckdb.connect() as old:
+        old.execute(
+            "CREATE TABLE statements (statement_id VARCHAR PRIMARY KEY,"
+            " sha256 VARCHAR NOT NULL, account VARCHAR NOT NULL,"
+            " entries INTEGER NOT NULL, loaded_at TIMESTAMPTZ NOT NULL)"
+        )
+        result = load_message(
+            old, (samples_dir / "camt053_statement.xml").read_bytes(), xsd, "f.xml"
+        )
+        assert result.loaded == 1
+        assert old.execute("SELECT file FROM statements").fetchall() == [("f.xml",)]
+
+
+def test_a_malformed_statement_refuses_the_message(
+    connection: duckdb.DuckDBPyConnection, samples_dir: Path, xsd: Path
+) -> None:
+    text = (samples_dir / "camt053_statement.xml").read_text(encoding="utf-8")
+    twice = text.replace("<Cd>OPBD</Cd>", "<Cd>CLBD</Cd>").encode("utf-8")
+    with pytest.raises(StatementRejected, match="more than one CLBD balance"):
+        load_message(connection, twice, xsd, "twice.xml")
+
+
+def test_quarantine_copies_the_file_with_its_reason(
+    samples_dir: Path, tmp_path: Path
+) -> None:
+    original = tmp_path / "inbox" / "camt053_statement.xml"
+    original.parent.mkdir()
+    shutil.copy(samples_dir / "camt053_statement.xml", original)
+    copy = quarantine(original, tmp_path / "quarantine", "does not add up")
+    assert copy.read_bytes() == original.read_bytes()
+    assert (tmp_path / "quarantine" / "camt053_statement.xml.reason.txt").read_text(
+        encoding="utf-8"
+    ) == "does not add up\n"

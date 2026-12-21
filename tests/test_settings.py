@@ -10,15 +10,11 @@ from pydantic import ValidationError
 
 from banking_pipelines.settings import Settings
 
-NAMES = ("LANDING_DIR", "QUARANTINE_DIR", "GLEIF_BASE_URL", "API_TOKEN")
-
 
 @pytest.fixture(autouse=True)
 def empty_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run each test in an empty folder, with no BANKING_ environment variables."""
+    """Run each test in an empty folder (conftest hides BANKING_ variables)."""
     monkeypatch.chdir(tmp_path)
-    for name in NAMES:
-        monkeypatch.delenv(f"BANKING_{name}", raising=False)
 
 
 def write_env(text: str) -> None:
@@ -45,6 +41,31 @@ def test_the_token_never_shows() -> None:
     settings = Settings()
     for shown in (repr(settings), str(settings), settings.model_dump_json()):
         assert "test-token" not in shown
+
+
+def test_ecb_defaults() -> None:
+    settings = Settings()
+    assert settings.ecb_look_back_days == 3
+    assert settings.ecb_read_timeout == 300.0
+    assert settings.max_retry_after == 300.0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "BANKING_ECB_LOOK_BACK_DAYS=-1",
+        "BANKING_ECB_READ_TIMEOUT=0",
+        "BANKING_MAX_RETRY_AFTER=-5",
+        "BANKING_ECB_START_DATE=1 November",
+        "BANKING_GLEIF_PAGE_SIZE=201",
+        "BANKING_GLEIF_PAGE_SIZE=0",
+        "BANKING_GLEIF_COUNTRY=Ireland",
+    ],
+)
+def test_impossible_values_are_refused(line: str) -> None:
+    write_env(line + "\n")
+    with pytest.raises(ValidationError):
+        Settings()
 
 
 def test_a_misspelt_setting_is_refused() -> None:

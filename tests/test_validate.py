@@ -35,6 +35,13 @@ def test_check_record_rejects_a_rate_that_is_not_a_number() -> None:
         validate.check_record(record)
 
 
+@pytest.mark.parametrize("rate", ["nan", "NaN", "inf", "-Infinity"])
+def test_check_record_rejects_a_rate_that_is_not_finite(rate: str) -> None:
+    record = {"date": "2026-12-08", "currency": "USD", "rate": rate}
+    with pytest.raises(validate.RecordError, match="rate is not a finite number"):
+        validate.check_record(record)
+
+
 def test_check_record_rejects_a_rate_of_zero() -> None:
     record = {"date": "2026-12-08", "currency": "USD", "rate": "0"}
     with pytest.raises(validate.RecordError, match="rate must be above zero: 0"):
