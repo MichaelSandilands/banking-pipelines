@@ -25,10 +25,21 @@ TARGET_HOLIDAYS = frozenset(
         date(2027, 12, 26),
     }
 )
+COVERED_YEARS = frozenset(day.year for day in TARGET_HOLIDAYS)
 
 
 def is_target_day(day: date) -> bool:
-    """Return True if TARGET is open that day, so the ECB publishes reference rates."""
+    """Return True if TARGET is open that day, so the ECB publishes reference rates.
+
+    Raises:
+        ValueError: if TARGET_HOLIDAYS does not list the day's year, so any answer
+            could be wrong.
+    """
+    if day.year not in COVERED_YEARS:
+        raise ValueError(
+            f"TARGET holidays are known only for {min(COVERED_YEARS)} to"
+            f" {max(COVERED_YEARS)}, not {day.year}: add that year's holidays"
+        )
     return day.weekday() < 5 and day not in TARGET_HOLIDAYS
 
 

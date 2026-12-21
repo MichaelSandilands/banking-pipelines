@@ -29,6 +29,17 @@ def test_is_target_day(day: str, expected: bool) -> None:
     assert dates.is_target_day(date.fromisoformat(day)) is expected
 
 
+@pytest.mark.parametrize("day", ["2025-12-31", "2028-01-03", "2028-12-25"])
+def test_is_target_day_refuses_a_year_it_does_not_cover(day: str) -> None:
+    with pytest.raises(ValueError, match="only for 2026 to 2027, not 202"):
+        dates.is_target_day(date.fromisoformat(day))
+
+
+def test_previous_target_day_refuses_to_run_off_the_table() -> None:
+    with pytest.raises(ValueError, match="not 2025"):
+        dates.previous_target_day(date(2026, 1, 1))
+
+
 @pytest.mark.parametrize(
     ("day", "expected"),
     [
