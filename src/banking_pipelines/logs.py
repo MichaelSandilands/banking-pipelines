@@ -50,6 +50,22 @@ class RunIdFilter(logging.Filter):
         return True
 
 
+class SteadyHandler(logging.StreamHandler):  # type: ignore[type-arg]
+    """A handler that keeps the first formatter it is given.
+
+    dlt reuses the handler it finds on its logger and gives it a text formatter of its
+    own. Keeping ours means dlt's warnings are JSON lines with the run id, like ours.
+    """
+
+    def setFormatter(self, fmt: logging.Formatter | None) -> None:
+        """Set the formatter, unless the handler already has one."""
+        if self.formatter is None:
+            super().setFormatter(fmt)
+
+
+DLT_LOGGER = "dlt"
+
+
 def new_run_id() -> str:
     """Return a new, unique id for one run of the pipeline."""
     return str(uuid.uuid4())
@@ -60,9 +76,10 @@ def configure_logging(
 ) -> None:
     """Send log records to standard error, as JSON or as text, each with run_id.
 
-    Safe to call twice: the root logger's handlers are replaced, not added to.
+    dlt's own logger gets the same handler, so its records look like ours. Safe to
+    call twice: the handlers are replaced, not added to.
     """
-    handler = logging.StreamHandler()
+    handler = SteadyHandler()
     if json_format:
         handler.setFormatter(JsonFormatter())
     else:
@@ -75,3 +92,4 @@ def configure_logging(
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level)
+    logging.getLogger(DLT_LOGGER).handlers[:] = [handler]
