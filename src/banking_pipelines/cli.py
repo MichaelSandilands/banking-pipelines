@@ -25,7 +25,6 @@ from banking_pipelines.fetch import FetchError, make_session
 from banking_pipelines.gleif_dlt import (
     CONTRACT,
     TABLE,
-    check_load,
     failure_reason,
     gleif_pipeline,
     gleif_source,
@@ -35,6 +34,13 @@ from banking_pipelines.gleif_dlt import (
 )
 from banking_pipelines.gleif_extract import SOURCE as GLEIF
 from banking_pipelines.gleif_extract import ReconcileError, extract_gleif
+from banking_pipelines.gleif_publish import (
+    PUBLISH_RUNS,
+    build_staging,
+    check_load,
+    has_raw,
+    publish,
+)
 from banking_pipelines.incremental import (
     SchemaDriftError,
     change_window,
@@ -414,17 +420,14 @@ def load_gleif(
         )
         raise typer.Exit(ExitCode.FAILED) from error
     loaded = loaded_rows(pipeline, TABLE)
-    with duckdb.connect(settings.database) as connection:
-        problems = check_load(connection)
-        finish_run(
-            connection,
-            run_id,
-            datetime.now(UTC),
-            "failed" if problems else "succeeded",
-            {"inserted": loaded},
-            extract.received,
-            watermark=None if problems else extract.requested_at,
-        )
+    _finish(
+        settings,
+        run_id,
+        "succeeded",
+        counts={"inserted": loaded},
+        rows_in=extract.received,
+        watermark=extract.requested_at,
+    )
     log.info(
         "run finished",
         extra={
@@ -434,11 +437,62 @@ def load_gleif(
             "received": extract.received,
             "loaded": loaded,
             "new_columns": new_columns(info),
-            "problems": problems,
         },
     )
-    if problems:
-        raise typer.Exit(ExitCode.FAILED)
+
+
+@app.command("publish-gleif")
+def publish_gleif(
+    database: Annotated[
+        Path | None, typer.Option(help="The DuckDB file to publish in. Beats .env.")
+    ] = None,
+    log_json: Annotated[
+        bool,
+        typer.Option("--log-json/--log-text", help="Log as JSON lines, or as text."),
+    ] = True,
+) -> None:
+    """Build typed LEI tables from the raw records, check them, then publish them.
+
+    If any check fails, the published tables are left as they were, and the run
+    exits 1.
+    """
+    run_id = new_run_id()
+    configure_logging(run_id, json_format=log_json)
+    log.info("run started", extra={"command": "publish-gleif"})
+    try:
+        settings = _settings(database=database)
+        settings.database.parent.mkdir(parents=True, exist_ok=True)
+        with duckdb.connect(settings.database) as connection:
+            start_run(connection, run_id, PUBLISH_RUNS, datetime.now(UTC))
+            if not has_raw(connection):
+                finish_run(connection, run_id, datetime.now(UTC), "failed")
+                raise _failed(RuntimeError("no raw GLEIF records: run load-gleif"))
+            staged = build_staging(connection)
+            problems = check_load(connection)
+            if problems:
+                finish_run(
+                    connection, run_id, datetime.now(UTC), "failed", None, staged
+                )
+                log.error(
+                    "run failed: nothing published",
+                    extra={"staged": staged, "problems": problems},
+                )
+                raise typer.Exit(ExitCode.FAILED)
+            entities, bics = publish(connection)
+            finish_run(
+                connection,
+                run_id,
+                datetime.now(UTC),
+                "succeeded",
+                {"inserted": entities},
+                staged,
+            )
+    except (OSError, ValidationError, duckdb.Error) as error:
+        raise _failed(error) from error
+    log.info(
+        "run finished",
+        extra={"staged": staged, "published": entities, "bics": bics},
+    )
 
 
 @app.command("send-webhooks")

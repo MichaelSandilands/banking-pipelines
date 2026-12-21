@@ -12,7 +12,6 @@ from dlt.pipeline.exceptions import PipelineStepFailed
 
 from banking_pipelines.gleif_dlt import (
     CONTRACT,
-    check_load,
     gleif_pipeline,
     gleif_source,
     has_old_layout,
@@ -170,35 +169,7 @@ def test_loaded_rows_is_zero_before_any_run(tmp_path: Path) -> None:
     assert loaded_rows(pipeline, "lei_records") == 0
 
 
-# Checks and layout
-
-
-def test_check_load_finds_nothing_wrong_in_a_good_load(tmp_path: Path) -> None:
-    load(tmp_path, [land_page(tmp_path / "landing", RECORDS)])
-    with duckdb.connect(str(tmp_path / "warehouse.duckdb")) as connection:
-        assert check_load(connection) == []
-
-
-def test_check_load_finds_an_id_that_is_not_the_lei(tmp_path: Path) -> None:
-    record = copy.deepcopy(RECORDS[0])
-    record["id"] = "NOT-THE-LEI"
-    load(tmp_path, [land_page(tmp_path / "landing", [*RECORDS[1:], record])])
-    with duckdb.connect(str(tmp_path / "warehouse.duckdb")) as connection:
-        assert check_load(connection) == ["ids that are not the LEI: 1"]
-
-
-def test_check_load_finds_duplicates_and_missing_names(tmp_path: Path) -> None:
-    load(tmp_path, [land_page(tmp_path / "landing", RECORDS)])
-    with duckdb.connect(str(tmp_path / "warehouse.duckdb")) as connection:
-        connection.execute(
-            "INSERT INTO raw_gleif.lei_records BY NAME"
-            " (SELECT * REPLACE (json_object('lei', id) AS attributes)"
-            " FROM raw_gleif.lei_records LIMIT 2)"
-        )
-        assert check_load(connection) == [
-            "duplicate ids: 2",
-            "records without a legal name: 2",
-        ]
+# Layout
 
 
 def test_has_old_layout(tmp_path: Path) -> None:

@@ -297,12 +297,59 @@ def test_load_gleif_stops_on_a_changed_type(gleif_page: dict[str, Any]) -> None:
     assert gleif_runs()[-1] == ("failed", None, False)
 
 
-def test_load_gleif_fails_when_the_checks_do(gleif_page: dict[str, Any]) -> None:
-    gleif_page["data"][0]["id"] = "NOT-THE-LEI"
-    result, _ = load_gleif(gleif_page)
+def published() -> list[tuple[Any, ...]]:
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        return connection.execute(
+            "SELECT count(*), max(run_id) FROM gleif.lei_entities"
+        ).fetchall()
+
+
+def test_publish_gleif_publishes_what_passes_its_checks(
+    gleif_page: dict[str, Any],
+) -> None:
+    load_gleif(gleif_page)
+    result = runner.invoke(app, ["publish-gleif"])
+    assert result.exit_code == ExitCode.OK
+    assert (
+        logs(result.stderr)[-1] | {"staged": 50, "published": 50, "bics": 2}
+        == (logs(result.stderr)[-1])
+    )
+    assert published()[0][0] == 50
+
+
+def test_publish_gleif_leaves_the_published_tables_when_a_check_fails(
+    gleif_page: dict[str, Any],
+) -> None:
+    load_gleif(gleif_page)
+    runner.invoke(app, ["publish-gleif"])
+    before = published()
+    record = gleif_page["data"][0]
+    record["id"] = "NOT-THE-LEI"
+    record["attributes"]["registration"]["lastUpdateDate"] = "2026-12-20T09:00:00Z"
+    load_gleif(gleif_page)  # the raw layer takes it as received
+    result = runner.invoke(app, ["publish-gleif"])
     assert result.exit_code == ExitCode.FAILED
-    assert logs(result.stderr)[-1]["problems"] == ["ids that are not the LEI: 1"]
-    assert gleif_runs() == [("failed", 50, False)]
+    failure = logs(result.stderr)[-1]
+    assert failure["message"] == "run failed: nothing published"
+    assert failure["problems"] == ["ids that are not the LEI: 1"]
+    assert published() == before
+    with duckdb.connect("data/warehouse.duckdb") as connection:
+        assert connection.execute(
+            "SELECT status, rows_in FROM run_log WHERE source = 'gleif_publish'"
+            " ORDER BY started_at"
+        ).fetchall() == [("succeeded", 50), ("failed", 51)]
+
+
+def test_publish_gleif_needs_a_raw_load() -> None:
+    result = runner.invoke(app, ["publish-gleif"])
+    assert result.exit_code == ExitCode.FAILED
+    assert logs(result.stderr)[-1]["reason"] == "no raw GLEIF records: run load-gleif"
+
+
+def test_publish_gleif_fails_cleanly_on_a_bad_database() -> None:
+    Path("not-a-database").write_text("hello", encoding="utf-8")
+    result = runner.invoke(app, ["publish-gleif", "--database", "not-a-database"])
+    assert result.exit_code == ExitCode.FAILED
 
 
 def test_load_gleif_fails_when_records_go_missing(gleif_page: dict[str, Any]) -> None:

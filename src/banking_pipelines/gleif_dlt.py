@@ -137,25 +137,3 @@ def failure_reason(error: PipelineStepFailed) -> str:
     """Return the first line of why a step failed, without the offending data."""
     message = getattr(error.exception, "failed_message", None) or str(error.exception)
     return str(message).splitlines()[0].split(" Offending data item")[0]
-
-
-def check_load(connection: duckdb.DuckDBPyConnection) -> list[str]:
-    """Return what is wrong with the raw LEI records: an empty list if nothing is."""
-    table = f"{DATASET}.{TABLE}"
-    checks = {
-        "duplicate ids": f"SELECT count(*) - count(DISTINCT id) FROM {table}",
-        "ids that are not the LEI": (
-            f"SELECT count(*) FROM {table}"
-            " WHERE id IS DISTINCT FROM attributes->>'$.lei'"
-        ),
-        "records without a legal name": (
-            f"SELECT count(*) FROM {table}"
-            " WHERE attributes->>'$.entity.legalName.name' IS NULL"
-        ),
-    }
-    problems = []
-    for problem, query in checks.items():
-        row = connection.execute(query).fetchone() or (0,)
-        if row[0]:
-            problems.append(f"{problem}: {row[0]}")
-    return problems
