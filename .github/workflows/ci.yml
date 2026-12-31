@@ -18,6 +18,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0  # the whole history, for gitleaks
+
+      # Every commit this build can reach, and no other branch's: without HEAD, gitleaks scans
+      # every branch the checkout fetched, and one bad branch fails them all.
+      - name: Look for secrets in every commit
+        env:
+          VERSION: "8.30.1"
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          file="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -sSfLO --output-dir "$RUNNER_TEMP" "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${file}"
+          cd "$RUNNER_TEMP"
+          echo "${SHA256}  ${file}" | sha256sum --check
+          tar -xzf "${file}" gitleaks
+          ./gitleaks git --redact --verbose --no-banner --log-opts=HEAD "$GITHUB_WORKSPACE"
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

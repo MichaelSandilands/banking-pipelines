@@ -1,0 +1,6 @@
+# Findings looked at and accepted. One line each: commit, file, rule, line.
+# Made-up webhook signing keys, used only by the tests.
+6bef451697fc6c8d45aae1d3429a8788d4b86d41:tests/test_cli.py:generic-api-key:271
+6bef451697fc6c8d45aae1d3429a8788d4b86d41:tests/test_delivery.py:generic-api-key:11
+7cb63a5a7d283b80c6a6406c09947cbba76d87b5:tests/test_webhooks.py:generic-api-key:21
+b745748910bd8de3f69a7f5c5551c8762b891bfe:tests/test_signatures.py:generic-api-key:14
