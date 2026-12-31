@@ -25,3 +25,8 @@ repos:
         language: unsupported
         files: ^(pyproject\.toml|uv\.lock)$
         pass_filenames: false
+      - id: gitleaks
+        name: no secrets in the commit
+        entry: gitleaks git --pre-commit --redact --staged --verbose
+        language: unsupported
+        pass_filenames: false
