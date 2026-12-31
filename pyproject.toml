@@ -4,7 +4,7 @@ version = "0.4.0"
 description = "Data pipelines for a Tier 1 bank: rates, reference data, payments and events."
 readme = "README.md"
 authors = [
-    { name = "MichaelSandilands", email = "michael.b.sandilands@gmail.com" }
+    { name = "MichaelSandilands", email = "74152244+MichaelSandilands@users.noreply.github.com" }
 ]
 requires-python = ">=3.14"
 dependencies = [
